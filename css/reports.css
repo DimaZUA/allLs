@@ -3538,3 +3538,7 @@ li.folder {
 .gr-history-section-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 4px 0 1px; }
 .gr-history-sheet .gr-history-section-heading .gr-history-account { padding: 0; flex: 1; min-width: 0; }
 .gr-history-section-heading .gr-history-year { padding: 0; flex-shrink: 0; white-space: nowrap; }
+
+.gr-history-sheet .gr-history-charge { display: flex; flex-direction: row-reverse; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 2px 8px; }
+.gr-history-sheet .gr-history-charge-details { flex: 1 1 140px; min-width: 0; text-align: left; }
+.gr-history-sheet .gr-history-charge-amount { flex-shrink: 0; font-size: 12px; font-weight: 700; line-height: 1.15; white-space: nowrap; text-align: right; }

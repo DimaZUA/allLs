@@ -2703,6 +2703,10 @@
 
   function accountHistoryPdfTable(source) {
     const table = source.cloneNode(true);
+    const chargeHeaders = [...(table.tHead?.rows[1]?.cells || [])];
+    const hasChargeTotal = chargeHeaders.at(-1)?.textContent.trim() === "Разом нараховано";
+    const serviceNames = chargeHeaders.slice(0, hasChargeTotal ? -1 : undefined).map(cell => cell.textContent.trim());
+    const chargeColumnCount = chargeHeaders.length;
     const paymentCells = [...table.querySelectorAll(".payment-cell")].map(cell => ({
       cell,
       payments: [...cell.querySelectorAll(".paysubtable tbody > tr")].map(row => ({
@@ -2713,6 +2717,15 @@
           row.cells[2]?.textContent.replace(/^[·\s]+/, "").trim() || ""
       }))
     }));
+    const chargeCells = [...table.querySelectorAll("tbody td")]
+      .filter(cell => cell.querySelector(":scope > .descr"))
+      .map(cell => {
+        const details = cell.querySelector(":scope > .descr");
+        const amount = document.createElement("div");
+        [...cell.childNodes].filter(node => node !== details).forEach(node => amount.appendChild(node));
+        cell.insertBefore(amount, details);
+        return { cell, details, amount };
+      });
     const monthNames = "січень|лютий|березень|квітень|травень|червень|липень|серпень|вересень|жовтень|листопад|грудень";
     const monthLabel = new RegExp("^(?:" + monthNames + ")\\s+\\d{4}", "i");
     [...table.tBodies].forEach(body => [...body.rows].forEach(row => {
@@ -2740,6 +2753,14 @@
       }
       if (tone) el.className = tone;
     });
+    chargeCells.forEach(({ cell, details, amount }) => {
+      const layout = document.createElement("div");
+      layout.className = "gr-history-charge";
+      details.className = "gr-history-charge-details";
+      amount.className = "gr-history-charge-amount";
+      layout.append(amount, details);
+      cell.appendChild(layout);
+    });
     paymentCells.forEach(({ cell, payments }) => {
       cell.classList.add("gr-history-payments");
       cell.innerHTML = payments.map(payment =>
@@ -2756,6 +2777,46 @@
       else if (index === rows.length - 1 && /^Нараховано за рік/.test(label)) row.classList.add("gr-group-total");
       else if (row.cells.length === 1) row.classList.add("gr-history-note");
     });
+    // PDF always uses one charge column, with services on the left and total on the right.
+    if (chargeColumnCount) {
+      const moneyValue = text => Number(String(text).replace(/[\s\u00a0\u202f]/g, "").replace(",", ".")) || 0;
+      const moneyText = value => value.toLocaleString("uk-UA", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      rows.forEach(row => {
+        if (row.cells.length === chargeColumnCount + 3 && row.cells[0].colSpan === 1) {
+          const cells = [...row.cells].slice(1, 1 + chargeColumnCount);
+          const serviceCells = cells.slice(0, serviceNames.length);
+          const amountText = cell => (cell.querySelector(".gr-history-charge-amount") || cell).textContent.trim();
+          const total = hasChargeTotal ? moneyValue(amountText(cells.at(-1)))
+            : serviceCells.reduce((sum, cell) => sum + moneyValue(amountText(cell)), 0);
+          const cell = cells[0];
+          const isTotal = row.classList.contains("gr-grand-total");
+          const lines = serviceCells.map((serviceCell, index) => {
+            const amount = amountText(serviceCell);
+            if (!moneyValue(amount)) return "";
+            const details = serviceCell.querySelector(".gr-history-charge-details");
+            const label = escapeHtml(serviceNames[index] + ": " + amount + " грн.");
+            const description = details ? details.innerHTML : "";
+            const content = details && details.textContent.includes(serviceNames[index])
+              ? description : label + (description ? "<br>" + description : "");
+            return "<div>" + content + "</div>";
+          }).join("");
+          cell.innerHTML = isTotal ? escapeHtml(moneyText(total)) : total || lines
+            ? '<div class="gr-history-charge"><div class="gr-history-charge-amount">' + escapeHtml(moneyText(total)) +
+              '</div><div class="gr-history-charge-details">' + lines + '</div></div>' : "";
+          cells.slice(1).forEach(extra => extra.remove());
+        } else {
+          [...row.cells].forEach(cell => {
+            if (cell.colSpan > 1) cell.colSpan = Math.max(1, cell.colSpan - (chargeColumnCount - 1));
+          });
+        }
+      });
+      const heading = table.tHead.rows[0];
+      heading.cells[1].colSpan = 1;
+      heading.cells[1].rowSpan = 2;
+      table.tHead.rows[1].remove();
+      // All four headings span the remaining single header row.
+      [...heading.cells].forEach(cell => cell.rowSpan = 1);
+    }
     return table;
   }
 
