@@ -4708,8 +4708,9 @@ if (payUrl && !isResidentMode) {
     return Number(a) - Number(b);
   });
   var yearsToRender = allYearsSorted.filter(function (yearKey) {
-    if (!isResidentMode) return true;
     var yearNum = Number(yearKey);
+    if (!Number.isFinite(yearNum) || yearNum > currentYear) return false;
+    if (!isResidentMode) return true;
     if (!Number.isFinite(yearNum)) return false;
     return Object.keys(accountData[yearKey] || {}).some(function (monthKey) {
       var monthNum = Number(monthKey);
@@ -4754,12 +4755,14 @@ if (payUrl && !isResidentMode) {
     var openingBalanceForYear = cumulativeBalance;
     var yearMobilePayload = { year: year, months: [], summary: null, openingMonth: 1 };
     var displayedMonthKeys = Object.keys(accountData[year] || {}).filter(function (monthKey) {
-      if (!isResidentMode) return true;
       var yearNumForMonth = Number(year);
       var monthNumForMonth = Number(monthKey);
-      return Number.isFinite(yearNumForMonth) &&
-        Number.isFinite(monthNumForMonth) &&
-        (yearNumForMonth * 12 + monthNumForMonth) >= residentHistoryStartMonth;
+      if (!Number.isFinite(yearNumForMonth) || !Number.isInteger(monthNumForMonth) ||
+          monthNumForMonth < 1 || monthNumForMonth > 12) return false;
+      var period = yearNumForMonth * 12 + monthNumForMonth;
+      // Future periods must not enter the table, yearly totals or closing balance.
+      if (period > currentYear * 12 + currentMonth + 1) return false;
+      return !isResidentMode || period >= residentHistoryStartMonth;
     }).sort(function (a, b) {
       return Number(a) - Number(b);
     });
