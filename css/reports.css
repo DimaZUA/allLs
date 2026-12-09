@@ -2865,6 +2865,13 @@ li.folder {
 }
 .mp-placeholder-preview.is-visible { display: block; }
 .mp-preview-app { max-width: none; }
+.mp-extract-chooser { max-width: 210mm; margin: 0 auto; padding: 10mm; background: #fff; border: 1px solid #d7dce2; }
+.mp-extract-select-all, .mp-extract-option { display: flex; align-items: flex-start; gap: 10px; padding: 10px 4px; }
+.mp-extract-select-all { border-bottom: 1px solid #d7dce2; font-weight: 700; }
+.mp-extract-option { cursor: pointer; }
+.mp-extract-option input, .mp-extract-select-all input { flex: 0 0 auto; margin-top: 3px; }
+.mp-extract-option span { line-height: 1.45; }
+.mp-extract-source { text-align: center; font-weight: 700; }
 .mp-sheet { overflow: hidden; }
 .mp-sheet-landscape {
   width: 297mm;

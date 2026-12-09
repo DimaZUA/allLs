@@ -1724,6 +1724,72 @@
     return protocolPages;
   }
 
+  function renderExtractDoc(item, home, selectedRows) {
+    const caption = `Витяг з протоколу № ${item.protocol_number || ""}`;
+    const date = item.protocol_date ? `від ${formatDate(item.protocol_date)}` : "";
+    const blocks = protocolBlocksFromQuestions(selectedRows);
+    const renderPage = (rows, pageIndex, offset, opts) => `<section class="gr-sheet mp-sheet"><div class="mp-page">
+      ${pageIndex === 0 ? `${renderProtocolHeader(home, caption, date)}<h1>ВИТЯГ З ПРОТОКОЛУ</h1>
+        <p class="mp-extract-source">${escapeHtml(typeLabel(item.meeting_type))} № ${escapeHtml(item.protocol_number || "")} ${escapeHtml(date)}</p>
+        <h3 class="mp-section-title">ПОРЯДОК ДЕННИЙ</h3><ol class="mp-agenda-list">${selectedRows.map(row => `<li value="${row.index + 1}">${renderProtocolRichInline(row.q.subject || "", item, row.q)}</li>`).join("")}</ol>` : ""}
+      ${rows.map(row => renderProtocolBlock(row, item)).join("")}
+      ${pageIndex > 0 ? `<div class="mp-page-footer">${escapeHtml(caption)} ${escapeHtml(date)} (сторінка ${pageIndex + 1} із ${opts.totalPages})</div>` : ""}
+    </div></section>`;
+    const pages = paginateProtocolBlocks(blocks, (rows, pageIndex, offset, opts) => measureSheetFits(renderPage(rows, pageIndex, offset, Object.assign({ totalPages: 999 }, opts || {}))));
+    return pages.map((page, i) => renderPage(page.rows, i, page.offset, { totalPages: pages.length })).join("");
+  }
+
+  async function showExtractChooser(id) {
+    const item = findItem(id);
+    if (!item) return;
+    const homeData = await ensureHomeData(item.home_code);
+    const home = Object.assign({}, homeData || {}, getHomeByCode(item.home_code) || {}, { code: item.home_code });
+    const questions = normalizeAgenda(item.agenda).map((q, index) => ({ q, index })).filter(row => row.q && row.q.subject);
+    render(`<div class="gr-app mp-preview-app"><div class="od-preview-tools no-print"><button type="button" class="gr-btn" data-mp-back-to-protocol="${escapeHtml(item.id)}">Назад</button><strong>Оберіть питання для витягу з протоколу № ${escapeHtml(item.protocol_number || "")}</strong><button type="button" class="gr-btn" data-mp-extract-create>Створити витяг</button></div>
+      <form class="mp-extract-chooser" data-mp-extract-form><label class="mp-extract-select-all"><input type="checkbox" data-mp-extract-all checked> Обрати всі питання</label>${questions.map(row => `<label class="mp-extract-option"><input type="checkbox" name="extract_question" value="${row.index}" checked><span>${row.index + 1}. ${renderProtocolRichInline(row.q.subject, item, row.q)}</span></label>`).join("") || "<p>У протоколі немає питань порядку денного.</p>"}</form></div>`);
+    const form = document.querySelector("[data-mp-extract-form]");
+    const all = form && form.querySelector("[data-mp-extract-all]");
+    if (all) all.addEventListener("change", () => form.querySelectorAll('[name="extract_question"]').forEach(input => { input.checked = all.checked; }));
+    const create = document.querySelector("[data-mp-extract-create]");
+    if (create) create.addEventListener("click", async () => {
+      const indexes = new Set(Array.from(form.querySelectorAll('[name="extract_question"]:checked')).map(input => Number(input.value)));
+      const rows = questions.filter(row => indexes.has(row.index));
+      if (!rows.length) { show("Оберіть хоча б одне питання", "err"); return; }
+      const renderItem = Object.assign({}, item, { __askUnknownPlaceholders: true, placeholder_values: Object.assign({}, item.placeholder_values || {}) });
+      await prepareUnknownProtocolPlaceholders(renderItem);
+      showExtractPreview(renderItem, home, rows);
+    });
+  }
+
+  function showExtractPreview(item, home, rows) {
+    render(`<div class="gr-app mp-preview-app"><div class="od-preview-tools no-print">
+      <button type="button" class="gr-btn" data-mp-extract-back="${escapeHtml(item.id)}">До вибору питань</button>
+      <button type="button" class="gr-btn" data-mp-print>Друк</button><button type="button" class="gr-btn" data-mp-pdf>PDF</button>
+      <button type="button" class="gr-btn" data-mp-extract-word>Word</button>
+    </div><div class="gr-output mp-output">${renderExtractDoc(item, home, rows)}</div></div>`);
+    const word = document.querySelector("[data-mp-extract-word]");
+    if (word) word.addEventListener("click", () => downloadExtractWord(item, home, rows));
+    const back = document.querySelector("[data-mp-extract-back]");
+    if (back) back.addEventListener("click", () => showExtractChooser(back.dataset.mpExtractBack));
+  }
+
+  async function downloadExtractWord(item, home, rows) {
+    if (!window.JSZip) { show("Не вдалося сформувати Word", "err"); return; }
+    const homeName = home?.name || home?.org || item.home_code || "";
+    const content = [docxP(homeName, { bold: true, size: 16, align: "center" }),
+      docxP(`ВИТЯГ З ПРОТОКОЛУ № ${item.protocol_number || ""} ${item.protocol_date ? `від ${formatDate(item.protocol_date)}` : ""}`, { bold: true, size: 14, align: "center" }),
+      docxP(typeLabel(item.meeting_type), { align: "center" }), docxP("ПОРЯДОК ДЕННИЙ", { bold: true, align: "center" }),
+      rows.map(row => docxRichBlocks(`${row.index + 1}. ${row.q.subject || ""}`, item, row.q, { size: 13, align: "justify" })).join(""),
+      docxP("ХІД ЗБОРІВ", { bold: true, size: 13, align: "center" }),
+      rows.map(row => docxQuestion(row.q, row.index, item)).join("")].join("");
+    const zip = new JSZip();
+    zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>`);
+    zip.folder("_rels").file(".rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
+    zip.folder("word").file("document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${content}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="900" w:right="720" w:bottom="720" w:left="720"/></w:sectPr></w:body></w:document>`);
+    const blob = await zip.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+    saveBlob(blob, `${filePart(homeName)}_${filePart(`extract_${item.protocol_number || ""}`)}.docx`);
+  }
+
   function getContainer() {
     return document.getElementById("preview") || document.getElementById("maincontainer");
   }
@@ -1898,7 +1964,7 @@
         <button type="button" class="gr-btn" data-mp-print>Друк</button>
         <button type="button" class="gr-btn" data-mp-pdf>PDF</button>
         <button type="button" class="gr-btn" data-mp-word="${escapeHtml(item.id || "")}"><span>Word</span></button>
-        ${item.meeting_type === "general" ? `<button type="button" class="gr-btn" data-mp-registration="${escapeHtml(item.id || "")}">Список реєстрації</button><button type="button" class="gr-btn" data-mp-voting="${escapeHtml(item.id || "")}">Лист голосування</button><button type="button" class="gr-btn" data-mp-polls="${escapeHtml(item.id || "")}">Листи опитування</button><button type="button" class="gr-btn" data-mp-notices="${escapeHtml(item.id || "")}">Повідомлення</button><button type="button" class="gr-btn" data-mp-notice-delivery="${escapeHtml(item.id || "")}">Список вручення</button>` : ""}
+        ${item.meeting_type === "general" ? `<button type="button" class="gr-btn" data-mp-registration="${escapeHtml(item.id || "")}">Список реєстрації</button><button type="button" class="gr-btn" data-mp-voting="${escapeHtml(item.id || "")}">Лист голосування</button><button type="button" class="gr-btn" data-mp-polls="${escapeHtml(item.id || "")}">Листи опитування</button><button type="button" class="gr-btn" data-mp-notices="${escapeHtml(item.id || "")}">Повідомлення</button><button type="button" class="gr-btn" data-mp-notice-delivery="${escapeHtml(item.id || "")}">Список вручення</button><button type="button" class="gr-btn" data-mp-extract="${escapeHtml(item.id || "")}">Витяг</button>` : ""}
       </div>
       <div class="gr-output mp-output">${renderProtocolDoc(renderItem, home, voters)}</div>
     </div>`);
@@ -2245,6 +2311,8 @@
     });
     const registrationBtn = container.querySelector("[data-mp-registration]");
     if (registrationBtn) registrationBtn.addEventListener("click", () => showRegistrationList(registrationBtn.dataset.mpRegistration));
+    const extractBtn = container.querySelector("[data-mp-extract]");
+    if (extractBtn) extractBtn.addEventListener("click", () => showExtractChooser(extractBtn.dataset.mpExtract));
     const votingBtn = container.querySelector("[data-mp-voting]");
     if (votingBtn) votingBtn.addEventListener("click", () => showVotingList(votingBtn.dataset.mpVoting));
     const pollsBtn = container.querySelector("[data-mp-polls]");
