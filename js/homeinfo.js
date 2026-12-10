@@ -490,6 +490,13 @@ function normalizeTemplateText(text, replacements, orgValue) {
   return text;
 }
 
+function resolveConditionalPlaceholders(text, orgValue) {
+  return String(text || "").replace(/\{([^{}]*\/[^{}]*)\}/g, function (match, key) {
+    const resolved = resolveConditionalKey(key, orgValue || data.org || data.name || org || "");
+    return resolved == null ? match : resolved;
+  });
+}
+
 //==========================================
 // Извлечение плейсхолдеров
 //==========================================
@@ -734,7 +741,7 @@ function encodeDocxXmlText(text) {
 
 function applyCommonPlaceholdersToDocxXml(xml, replacements) {
   let visibleBefore = "";
-  return String(xml || "").replace(/(<w:t\b[^>]*>)([\s\S]*?)(<\/w:t>)/g, function (_, open, text, close) {
+  return String(xml || "").replace(/(<w:t(?:\s[^<>]*?)?(?<!\/)>)([^<]*)(<\/w:t>)/g, function (_, open, text, close) {
     const decoded = decodeDocxXmlText(text);
     const replacedCommon = isPropisPlaceholderText(decoded)
       ? replacePlaceholdersKeepingPropis(decoded, replacements)
@@ -758,7 +765,7 @@ function applyCommonPlaceholdersToDocxZip(zip, replacements) {
 
 function extractDocxParagraphText(paragraphXml) {
   const parts = [];
-  String(paragraphXml || "").replace(/<w:t\b[^>]*>([\s\S]*?)<\/w:t>/g, function (_, text) {
+  String(paragraphXml || "").replace(/<w:t(?:\s[^<>]*?)?(?<!\/)>([^<]*)<\/w:t>/g, function (_, text) {
     parts.push(decodeDocxXmlText(text));
     return _;
   });
@@ -1065,16 +1072,16 @@ function processWordFile(content, newFileName, replacements) {
     parser: function (tag) {
       return {
         get: function (scope) {
-          if (isAutoResolvedPlaceholder(tag)) {
-            return `{${tag}}`;
-          }
-
           // 1. Условный {A/B}
           if (tag.includes("/")) {
-            const resolved = resolveConditionalKey(tag, data.org);
+            const resolved = resolveConditionalKey(tag, data.org || data.name || data.orgfull || org);
             if (resolved !== null) {
               return resolved;
             }
+          }
+
+          if (isAutoResolvedPlaceholder(tag)) {
+            return `{${tag}}`;
           }
 
           // 2. Обычный {KEY}
@@ -1114,9 +1121,7 @@ function resolveConditionalKey(key, orgValue) {
 
   const orgType = detectOrgType(orgValue);
 
-  if (!orgType) {
-    return parts[0];
-  }
+  if (!orgType) return null;
 
   const [a, b] = parts;
 
@@ -1127,16 +1132,16 @@ function resolveConditionalKey(key, orgValue) {
   const bIsOsbb = textHasOsbbMarker(b);
 
   if (orgType === "COOP") {
-    if (aIsCoop && !bIsCoop) return a;
-    if (bIsCoop && !aIsCoop) return b;
+    if (aIsCoop && !bIsCoop && !aIsOsbb) return a;
+    if (bIsCoop && !aIsCoop && !bIsOsbb) return b;
   }
 
   if (orgType === "OSBB") {
-    if (aIsOsbb && !bIsOsbb) return a;
-    if (bIsOsbb && !aIsOsbb) return b;
+    if (aIsOsbb && !bIsOsbb && !aIsCoop) return a;
+    if (bIsOsbb && !aIsOsbb && !bIsCoop) return b;
   }
 
-  return a;
+  return null;
 }
 
 
@@ -1156,7 +1161,7 @@ function detectOrgType(orgValue) {
     return "COOP";
   }
 
-  if (/(^|[^а-яa-z0-9])(осбб|осмд)(?=[^а-яa-z0-9]|$)/i.test(orgValue)) {
+  if (/(^|[^а-яa-z0-9])(осбб|осмд)(?=[^а-яa-z0-9]|$)/i.test(orgValue) || /об['’`]?єднан/i.test(orgValue)) {
     return "OSBB";
   }
 
@@ -1190,6 +1195,7 @@ function textHasOsbbMarker(text) {
 
   return (
     /(^|[^а-яa-z0-9])(осбб|осмд)(?=[^а-яa-z0-9]|$)/i.test(text) ||
+    /об['’`]?єднан/i.test(text) ||
     /(власник|владельц)/i.test(text)
   );
 }
