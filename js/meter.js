@@ -2012,9 +2012,14 @@
 
   async function pdfAct() {
     if (!window.GrCommon || !GrCommon.downloadPdfFromSheets) return show("PDF недоступний", "warn");
-    const sheets = actSheets();
-    if (!sheets.length) return;
     const meter = selectedMeter();
+    let sheets = actSheets();
+    if (meter && meter.resource_type === "heat") {
+      const wrapper = document.createElement("div");
+      wrapper.innerHTML = activeHeatMeters().map(renderHeatAct).join("");
+      sheets = Array.from(wrapper.querySelectorAll(".ma-act-sheet"));
+    }
+    if (!sheets.length) return;
     await GrCommon.downloadPdfFromSheets(sheets, "meter-act.pdf", null, {
       textMarkers: (pdfSheet, _index, pageSize) => {
         const anchor = pdfSheet.querySelector(".ma-ecp-anchor");
