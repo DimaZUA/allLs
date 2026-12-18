@@ -1697,9 +1697,7 @@
 
   function renderAccountsPodsReport(snap) {
     const byPod = new Map();
-    // В реєстрі по підʼїздах мають бути всі особові рахунки, включно з тими,
-    // де за вибраний період нульове сальдо, нарахування та оплати.
-    const activeAccounts = snap.accounts;
+    const activeAccounts = snap.accounts.filter(hasAccountReportActivity);
     if (!activeAccounts.length) return "";
     const showTarget = hasTargetContributions(activeAccounts);
     const tableCols = showTarget ? 10 : 9;
