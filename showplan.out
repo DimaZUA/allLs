@@ -1,0 +1,397 @@
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using index 'ID'
+      for expression "ID=1560750"
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "ID=1560750"
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ID=1560750) AND (МесяцРасч>=24320)"
+02) Sort result of '01)'
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ID=1560750) AND (МесяцРасч>=24320)"
+02) Sort result of '01)'
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ID=1560750) AND (ДатаРасч>=24320)"
+02) Sort result of '01)'
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ID=1560750) AND (ДатаРасч>=24320)"
+02) Sort result of '01)'
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ДатаРасч=24323) AND (Профиль=20)"
+02) Group result of '01)'
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ДатаРасч=24323) AND (Профиль=20)"
+02) Group result of '01)'
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using index '      for expression "КодУслуги=89"
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "КодУслуги=89"
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       by scanning
+      testing expression "ГруппаРозрухнку=12"
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       by scanning
+      testing expression "ГруппаРозрухнку=12"
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ДатаРасч=24323) AND (Профиль=20)"
+02) Group result of '01)'
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ДатаРасч=24323) AND (Профиль=20)"
+02) Group result of '01)'
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "((МесяцРасч=24323) AND (Профиль=20)) AND (Авто=0)"
+02) Group result of '01)'
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "((МесяцРасч=24323) AND (Профиль=20)) AND (Авто=0)"
+02) Group result of '01)'
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ДатаРасч=24323) AND (Профиль=20)"
+      then test expression "КодУслуги=89"
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(ДатаРасч=24323) AND (Профиль=20)"
+      then test expression "КодУслуги=89"
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index 'PrimaryKey'
+    Having Indexes:
+    PrimaryKey 24 entries, 1 page, 24 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index '    Having Indexes:
+          which has 1 column, fixed, clustered and/or counter
+          which has 1 column, fixed
+    PrimaryKey 139 entries, 1 page, 139 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "((Начисленно.ID=1560750) AND (Начисленно.ДатаРасч=24323)) AND (Начисленно.Профиль=20)"
+02) Inner Join result of '01)' to table '      using index '      join expression "Начисленно.КодУслуги=Услуги.КодУслуги"
+03) Inner Join result of '02)' to table '      using index '      join expression "Услуги.КодГурппыУслуг=ГруппыУчетаУслуг.КодГурппыУслуг"
+04) Group result of '03)'
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index 'PrimaryKey'
+    Having Indexes:
+    PrimaryKey 24 entries, 1 page, 24 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index '    Having Indexes:
+          which has 1 column, fixed, clustered and/or counter
+          which has 1 column, fixed
+    PrimaryKey 139 entries, 1 page, 139 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "((Начисленно.ID=1560750) AND (Начисленно.ДатаРасч=24323)) AND (Начисленно.Профиль=20)"
+02) Inner Join result of '01)' to table '      using index '      join expression "Начисленно.КодУслуги=Услуги.КодУслуги"
+03) Inner Join result of '02)' to table '      using index '      join expression "Услуги.КодГурппыУслуг=ГруппыУчетаУслуг.КодГурппыУслуг"
+04) Group result of '03)'
+
+
+---------------------------------------------
+DATE: 12/20/26
+VER:  4.00.9801
+
+NOTE: Currently does not handle subqueries, vt parameters, and subqueries
+NOTE: You may see ERROR messages in these cases
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index 'PrimaryKey'
+    Having Indexes:
+    PrimaryKey 24 entries, 1 page, 24 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index '    Having Indexes:
+          which has 1 column, fixed, clustered and/or counter
+          which has 1 column, fixed
+    PrimaryKey 139 entries, 1 page, 139 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(Начисленно.ДатаРасч=24323) AND (Начисленно.Профиль=20)"
+02) Inner Join result of '01)' to table '      using index '      join expression "Начисленно.КодУслуги=Услуги.КодУслуги"
+03) Inner Join result of '02)' to table '      using index '      join expression "Услуги.КодГурппыУслуг=ГруппыУчетаУслуг.КодГурппыУслуг"
+04) Group result of '03)'
+
+
+
+--- temp query ---
+
+- Inputs to Query -
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index 'PrimaryKey'
+    Having Indexes:
+    PrimaryKey 24 entries, 1 page, 24 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+    Using index '    Having Indexes:
+          which has 1 column, fixed, clustered and/or counter
+          which has 1 column, fixed
+    PrimaryKey 139 entries, 1 page, 139 values
+      which has 1 column, fixed, unique, clustered and/or counter, primary-key, no-nulls
+Table '    Database 'C:\Dem\Kvplat\All.mdb'
+- End inputs to Query -
+
+01) Restrict rows of table       using rushmore
+      for expression "(Начисленно.ДатаРасч=24323) AND (Начисленно.Профиль=20)"
+02) Inner Join result of '01)' to table '      using index '      join expression "Начисленно.КодУслуги=Услуги.КодУслуги"
+03) Inner Join result of '02)' to table '      using index '      join expression "Услуги.КодГурппыУслуг=ГруппыУчетаУслуг.КодГурппыУслуг"
+04) Group result of '03)'
