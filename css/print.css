@@ -39,7 +39,9 @@
     }
     @page ordinary-account {
         margin: 0.1cm;
+        margin-top: 0.7cm;
         margin-left: 1.5cm;
+        margin-right: 5mm;
     }
     body:not(.resident-mode) {
         page: ordinary-account;
@@ -52,6 +54,56 @@
     body:not(.resident-mode) .ordinary-month-print {
         display: inline !important;
         white-space: nowrap;
+    }
+
+    /* Allow the account history to flow across printed pages. */
+    body:not(.resident-mode) #din {
+        display: block !important;
+        break-inside: auto !important;
+        page-break-inside: auto !important;
+    }
+
+    body:not(.resident-mode) #din .year-block {
+        display: block !important;
+        break-inside: avoid-page;
+        page-break-inside: avoid;
+    }
+
+    body:not(.resident-mode) #din .year-table {
+        break-inside: auto !important;
+        page-break-inside: auto !important;
+    }
+
+    body:not(.resident-mode) #header {
+        break-after: avoid-page;
+        page-break-after: avoid;
+    }
+
+    body:not(.resident-mode) #din table#main tr {
+        break-inside: avoid;
+        page-break-inside: avoid;
+    }
+
+    /* Hidden application panels must not occupy printed pages. */
+    body:not(.resident-mode):has(#din .year-block) > :not(.content),
+    body:not(.resident-mode):has(#din .year-block) #datetime,
+    body:not(.resident-mode):has(#din .year-block) #years-bar {
+        display: none !important;
+    }
+
+    html:has(body:not(.resident-mode) #din .year-block),
+    body:not(.resident-mode):has(#din .year-block),
+    body:not(.resident-mode):has(#din .year-block) .content,
+    body:not(.resident-mode):has(#din .year-block) #maincontainer {
+        height: auto !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+    }
+
+    body:not(.resident-mode) #din .year-block:last-child {
+        break-after: auto !important;
+        page-break-after: auto !important;
+        margin-bottom: 0 !important;
     }
     #header {
         position: static !important;
