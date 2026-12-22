@@ -1,4 +1,4 @@
-﻿// gr-common.js - shared generator utilities: sheets, PDF, placeholders, rich text
+// gr-common.js - shared generator utilities: sheets, PDF, placeholders, rich text
 (function () {
   "use strict";
 
@@ -1129,6 +1129,10 @@
     try {
       if (options && typeof options.onCapture === "function") options.onCapture(clone);
       return await html2canvas(clone, {
+        // Keep styles in the head, but skip unrelated tables, charts and images in the body.
+        ignoreElements: options?.isolateSheet
+          ? element => element.parentNode === document.body && element !== host && !element.matches("style, link")
+          : undefined,
         scale: 2, useCORS: true, allowTaint: false, backgroundColor: "#ffffff", imageTimeout: 15000, logging: false
       });
     } finally {
@@ -1222,13 +1226,22 @@
       if (i > 0) pdf.addPage("a4", landscape ? "l" : "p");
       const pageSize = landscape ? { width: 297, height: 210 } : { width: 210, height: 297 };
       let capturedMarkers;
-      const img = await captureSheetDataUrl(sheets[i], "image/jpeg", 0.95, {
+      const captureOptions = {
+        isolateSheet: options?.isolateSheet,
         onCapture: clone => {
           if (typeof (options && options.captureTextMarkers) === "function") {
             capturedMarkers = options.captureTextMarkers(clone, i, pageSize);
           }
         }
-      });
+      };
+      let img;
+      if (options?.isolateSheet) {
+        const canvas = await captureSheetCanvas(sheets[i], captureOptions);
+        const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.95));
+        img = blob ? new Uint8Array(await blob.arrayBuffer()) : canvas.toDataURL("image/jpeg", 0.95);
+      } else {
+        img = await captureSheetDataUrl(sheets[i], "image/jpeg", 0.95, captureOptions);
+      }
       const markers = typeof (options && options.textMarkers) === "function"
         ? options.textMarkers(sheets[i], i, pageSize)
         : (options && options.textMarkers);

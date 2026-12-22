@@ -29,7 +29,7 @@
     historyChunksVisible: 1,
     loadGeneration: 0,
     inputDirty: false,
-    inputCarryover: null,
+    inputDrafts: new Map(),
     warnTimers: new WeakMap()
   };
   state.mobileView = "input";
@@ -256,18 +256,14 @@
     return found ? found.current_value || "" : "";
   }
 
-  function inputDraftKey(meterId, channelId) {
-    return `${String(meterId || "")}:${String(channelId || "")}`;
+  function inputDraftKey(meterId, channelId, date = state.readingDate) {
+    return JSON.stringify([String(date || ""), String(meterId || ""), String(channelId || "")]);
   }
 
-  function captureInputCarryover(mode) {
-    const map = new Map();
-    document.querySelectorAll(`[data-ma-reading-row][data-ma-mode="${mode}"]`).forEach(row => {
-      const input = row.querySelector('[name="current_value"]');
-      if (!input) return;
-      map.set(inputDraftKey(row.dataset.meterId, row.dataset.channelId), input.value);
-    });
-    return map;
+  function rememberInput(row, value) {
+    if (!row) return;
+    state.inputDrafts.set(inputDraftKey(row.dataset.meterId, row.dataset.channelId), value);
+    state.inputDirty = true;
   }
 
   function previousReadingForAt(meterId, readingDate) {
@@ -403,11 +399,10 @@
   }
 
   function currentValueOrDefaultFor(meter, channel, readingId, readingDate) {
+    const key = inputDraftKey(meter && meter.id, channel && channel.id, readingDate);
+    if (state.inputDrafts.has(key)) return state.inputDrafts.get(key);
     const current = currentValueFor(channel.id, readingId);
     if (String(current || "").trim() !== "") return current;
-    if (!readingId && state.inputCarryover && state.inputCarryover.has(inputDraftKey(meter && meter.id, channel && channel.id))) {
-      return state.inputCarryover.get(inputDraftKey(meter && meter.id, channel && channel.id));
-    }
     return defaultCurrentValueFor(meter, channel, readingDate || state.readingDate);
   }
 
@@ -856,13 +851,6 @@
     return { channels, rows };
   }
 
-  function latestPreviousReading(meterId) {
-    const date = actDateForMeter({ id: meterId });
-    return state.readings
-      .filter(row => String(row.meter_id) === String(meterId) && row.reading_date < date)
-      .sort((a, b) => String(b.reading_date).localeCompare(String(a.reading_date)))[0] || null;
-  }
-
   function valueForReading(readingId, channelId) {
     if (!readingId) return null;
     return state.values.find(row => String(row.reading_id) === String(readingId) && String(row.channel_id) === String(channelId)) || null;
@@ -888,7 +876,7 @@
   }
 
   function heatActRows(meter, readingDate) {
-    const previousReading = latestPreviousReading(meter.id);
+    const previousReading = previousReadingForAt(meter.id, readingDate);
     const currentReading = readingForMeterAt(meter.id, readingDate);
     const channels = channelsForMeter(meter.id).filter(ch => ch.is_active !== false && ch.is_reading !== false);
     const rows = channels.map(channel => {
@@ -934,8 +922,7 @@
     return energyRow.delta * factor;
   }
 
-  function renderHeatAct(meter) {
-    const actDate = actDateForMeter(meter);
+  function renderHeatAct(meter, actDate = actDateForMeter(meter)) {
     const snap = heatActRows(meter, actDate);
     const home = homeName(meter.home_code);
     const entrance = meterLabel(meter).trim();
@@ -951,7 +938,7 @@
     const previousDate = snap.previousReading ? snap.previousReading.reading_date : "";
     return `${actTools()}
     <div class="gr-sheet-wrap">
-    <div class="gr-sheet gr-sheet-landscape ma-act-sheet ma-act-heat-sheet">
+    <div class="gr-sheet gr-sheet-landscape ma-act-sheet ma-act-heat-sheet" data-ma-heat-date="${escapeHtml(actDate)}">
       <div class="ma-act ma-act-heat">
         <h2>Відомість обліку споживання теплової енергії</h2>
         <h3>${escapeHtml(heading)}</h3>
@@ -1639,7 +1626,7 @@
     state.historyLoading = false;
     state.historyLoaded = false;
     state.historyChunksVisible = 1;
-    state.inputDirty = false;
+    state.inputDirty = state.inputDrafts.size > 0;
     render();
     let loadHistoryAfterRender = false;
     try {
@@ -1671,7 +1658,6 @@
       if (generation !== state.loadGeneration) return;
       state.historyLoading = true;
       loadHistoryAfterRender = true;
-      state.inputCarryover = null;
     } catch (err) {
       console.error(err);
       state.meters = [];
@@ -1843,11 +1829,11 @@
     return result;
   }
 
-  async function upsertReading(meterId) {
+  async function upsertReading(meterId, date) {
     const payload = {
       meter_id: meterId,
-      reading_date: state.readingDate,
-      report_month: monthCodeFromDate(state.readingDate),
+      reading_date: date,
+      report_month: monthCodeFromDate(date),
       source: "manual"
     };
     const { data, error } = await client
@@ -1888,11 +1874,15 @@
       grouped.get(meterId).push(row);
     });
     if (!grouped.size) return show("Немає заповнених показань", "warn");
+    const saveDate = state.readingDate;
+    const saveHome = state.homeCode;
+    const savedDrafts = [];
     try {
       for (const [meterId, groupRows] of grouped.entries()) {
-        const reading = await upsertReading(meterId);
+        const reading = await upsertReading(meterId, saveDate);
         const payload = groupRows.map(row => {
           const current = String(row.querySelector('[name="current_value"]')?.value || "").trim();
+          savedDrafts.push({ key: inputDraftKey(meterId, row.dataset.channelId, saveDate), value: row.querySelector('[name="current_value"]')?.value });
           const previous = String(row.dataset.previous || "").trim();
           const channel = channelById(row.dataset.channelId);
           const showDelta = channelShowsDelta(channel || {});
@@ -1914,11 +1904,14 @@
         if (error) throw error;
       }
       show("Показання збережено", "ok");
-      state.actReadingDate = state.readingDate;
+      if (state.homeCode !== saveHome) return;
+      for (const draft of savedDrafts) {
+        if (state.inputDrafts.get(draft.key) === draft.value) state.inputDrafts.delete(draft.key);
+      }
+      if (state.readingDate === saveDate) state.actReadingDate = saveDate;
       const generation = ++state.loadGeneration;
       await loadChildren({ recentOnly: true, includeDate: state.readingDate });
-      state.inputDirty = false;
-      state.inputCarryover = null;
+      state.inputDirty = state.inputDrafts.size > 0;
       state.historyLoading = true;
       state.historyLoaded = false;
       render();
@@ -2010,17 +2003,39 @@
     }, 50);
   }
 
-  async function pdfAct() {
+  async function pdfAct(event) {
+    const button = event?.currentTarget;
+    if (button) button.disabled = true;
+    try {
+      await downloadMeterPdf((index, count) => {
+        if (button) button.textContent = `PDF ${index + 1}/${count}`;
+      });
+    } catch (error) {
+      console.error(error);
+      show("Не вдалося сформувати PDF", "err");
+    } finally {
+      if (button) {
+        button.disabled = false;
+        button.textContent = "PDF";
+      }
+    }
+  }
+
+  async function downloadMeterPdf(onProgress) {
     if (!window.GrCommon || !GrCommon.downloadPdfFromSheets) return show("PDF недоступний", "warn");
     const meter = selectedMeter();
     let sheets = actSheets();
     if (meter && meter.resource_type === "heat") {
       const wrapper = document.createElement("div");
-      wrapper.innerHTML = activeHeatMeters().map(renderHeatAct).join("");
+      const actDate = sheets[0]?.dataset.maHeatDate || actDateForMeter(meter);
+      const meters = activeHeatMeters().filter(item => readingForMeterAt(item.id, actDate));
+      if (!meters.length) return show("За цю дату немає збережених показань тепла", "warn");
+      wrapper.innerHTML = meters.map(item => renderHeatAct(item, actDate)).join("");
       sheets = Array.from(wrapper.querySelectorAll(".ma-act-sheet"));
     }
     if (!sheets.length) return;
-    await GrCommon.downloadPdfFromSheets(sheets, "meter-act.pdf", null, {
+    await GrCommon.downloadPdfFromSheets(sheets, "meter-act.pdf", onProgress, {
+      isolateSheet: meter?.resource_type === "heat",
       textMarkers: (pdfSheet, _index, pageSize) => {
         const anchor = pdfSheet.querySelector(".ma-ecp-anchor");
         const sheetRect = pdfSheet.getBoundingClientRect();
@@ -2238,6 +2253,7 @@
     const currentTime = inputValueForChannelCode(meterId, "current_time", mode);
     const step = workTimeStep(meterId, channel, previousReading, previousNumber, state.readingDate, currentDate, currentTime);
     input.value = fmt(channel.is_reverse ? previousNumber - step : previousNumber + step);
+    rememberInput(row, input.value);
     recalcReadingRow(row);
   }
 
@@ -2429,23 +2445,20 @@
       selectMeter(btn.dataset.maSelectMeter || "");
       applyDefaultReadingDate();
       state.historyChunksVisible = 1;
-      state.inputCarryover = null;
       state.actReadingDate = "";
       render();
     }));
     container.querySelectorAll("[data-ma-reading-date]").forEach(input => input.addEventListener("change", async event => {
       const value = event.target.value || "";
-      const mode = window.matchMedia && window.matchMedia("(max-width: 1024px)").matches ? "mobile" : "desktop";
-      state.inputCarryover = captureInputCarryover(mode);
       state.readingDateManual = Boolean(value);
       state.readingDate = value || defaultReadingDate();
       state.actReadingDate = "";
       render();
     }));
     container.querySelectorAll("[data-ma-reading-row] input").forEach(input => input.addEventListener("input", () => {
-      state.inputDirty = true;
       const row = input.closest("[data-ma-reading-row]");
       if (row) {
+        rememberInput(row, input.value);
         recalcReadingRow(row);
         const channel = channelById(row.dataset.channelId);
         const code = String(channel && channel.code || "").trim().toLowerCase();
@@ -2513,7 +2526,12 @@
 
   async function openMeterAdmin(homeCodeParam) {
     const first = editableHomes()[0];
-    state.homeCode = String(homeCodeParam || activeHomeCode || (first && first.code) || "");
+    const nextHome = String(homeCodeParam || activeHomeCode || (first && first.code) || "");
+    if (nextHome !== state.homeCode) {
+      state.inputDrafts.clear();
+      state.inputDirty = false;
+    }
+    state.homeCode = nextHome;
     selectMeter("");
     state.chartMeterDefaultsHome = "";
     document.body.classList.remove("files-mode");
