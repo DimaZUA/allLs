@@ -36,7 +36,7 @@
 
   function todayIso() {
     const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate())}`;
   }
 
   function formatDate(value) {
@@ -165,11 +165,6 @@
     const firstInitial = parts[1] ? `${parts[1][0]}.` : "";
     const middleInitial = parts[2] ? `${parts[2][0]}.` : "";
     return `${lastName} ${firstInitial}${middleInitial}`.trim();
-  }
-
-  function letterHeaderAddress(replacements) {
-    return oneLineAddress(replacements && (replacements.adrfull || replacements.adr))
-      .replace(/(р-н,?)\s/gi, "$1\n");
   }
 
   function replaceKnownPlaceholders(text, replacements, docDate) {
@@ -375,24 +370,29 @@
       : DEFAULT_SIGNATURE_TEXT;
   }
 
-  function orgNameFontSizePt(name, maxSize) {
-    const len = String(name || "").length;
-    const max = Number(maxSize) || 20;
-    if (max >= 36) {
-      if (len <= 10) return 34;
-      if (len <= 14) return 29;
-      if (len <= 18) return 23;
-      if (len <= 24) return 18;
-      if (len <= 30) return 16;
-      if (len <= 38) return 14;
-      if (len <= 48) return 12;
-      return 11;
-    }
-    if (len <= 18) return Math.min(max, 20);
-    if (len <= 24) return Math.min(max, 18);
-    if (len <= 32) return Math.min(max, 16);
-    if (len <= 42) return Math.min(max, 14);
-    return Math.min(max, 12);
+  // The standalone site has no BANKS API. Read its synchronized home by code.
+  async function siteLetterhead(code) {
+    const home=Object.assign({},await ensureHomeData(code),getHomeByCode(code),{code});
+    const values=buildReplacementMap(home,"",null);
+    return {org:values.org||home.name,address:oneLineAddress(values.adrfull||values.adr),
+      code:values.okpo,iban:values.iban,bank:values.bank,mfo:values.mfo,logo:window.OUTGOING_DOCUMENTS_LOGO_SMALL_BASE64};
+  }
+
+  async function prepareLetterhead(code,word=false) {
+    const data=await BankLetterhead.profile(code);
+    const host=document.createElement("div");
+    host.style.cssText="position:absolute;left:-10000px;top:0;width:calc(190mm - 2px);background:white;pointer-events:none";
+    host.setAttribute("aria-hidden","true");
+    host.innerHTML=BankLetterhead.header(data,escapeHtml);
+    document.body.append(host);
+    try{
+      await document.fonts.ready;
+      await Promise.all([...host.querySelectorAll("img")].map(img=>img.decode()));
+      BankLetterhead.fitElements(host);
+      if(!word)return '<style>@media print{.od-sheet .od-sheet-inner{padding:7mm 10mm 18mm!important}.od-sheet-continued .od-sheet-inner{padding-top:12mm!important}}.od-output .od-sheet{min-width:210mm}</style>'+host.innerHTML;
+      const canvas=await html2canvas(host.querySelector(".letter"),{scale:4,backgroundColor:"#fff",logging:false});
+      return canvas.toDataURL("image/png").split(",")[1];
+    }finally{host.remove();}
   }
 
   function renderBlocksHtml(blocks, paragraphClass, defaultAlign) {
@@ -512,17 +512,7 @@
   function renderDocumentSheet(doc, ctx, items, options) {
     const opts = options || {};
     const header = opts.continued ? "" : `
-          <div class="od-letter-head">
-            <div class="od-letter-brand">
-              <img class="od-letter-logo" src="img/logo-small.png" alt="">
-              <div>
-                <div class="od-letter-org" style="font-size:${ctx.orgFontSize}pt">${escapeHtml(ctx.orgName)}</div>
-                ${ctx.address ? `<div class="od-letter-address">${escapeHtml(ctx.address).replace(/\n/g, "<br>")}</div>` : ""}
-              </div>
-            </div>
-            <div class="od-letter-bank">${ctx.bankLines.map(line => `<div>${escapeHtml(line)}</div>`).join("")}</div>
-          </div>
-          <div class="od-letter-line"></div>
+          ${ctx.letterhead}
           <div class="od-letter-routing">
             <div class="od-letter-meta">
               ${doc.doc_number ? `<div>Вихідний № ${escapeHtml(doc.doc_number)}</div>` : ""}
@@ -541,7 +531,7 @@
     `;
   }
 
-  async function renderDocumentPages(doc) {
+  async function renderDocumentPages(doc,headers=new Map()) {
     const homeData = await ensureHomeData(doc.home_code);
     const home = Object.assign({}, homeData || {}, getHomeByCode(doc.home_code) || {}, { code: doc.home_code });
     const replacements = buildReplacementMap(home, doc.account_id || state.editorAccountId, doc);
@@ -549,16 +539,9 @@
     const bodyBlocks = parseDocumentText(doc.body || "", replacements, doc.doc_date);
     const signatureBlocks = parseDocumentText(getDocSignature(doc), replacements, doc.doc_date);
     const recipientText = replaceKnownPlaceholders(doc.recipient || "", replacements, doc.doc_date);
-    const orgName = replacements.org || home.name || "";
-    const address = letterHeaderAddress(replacements);
-    const orgFontSize = orgNameFontSizePt(orgName, 36);
-    const bankLines = [
-      replacements.iban ? `IBAN: ${replacements.iban}` : "",
-      replacements.bank ? replacements.bank : "",
-      replacements.mfo ? `МФО: ${replacements.mfo}` : "",
-      replacements.okpo ? `Код ЄДРПОУ: ${replacements.okpo}` : ""
-    ].filter(Boolean);
-    const ctx = { orgName, address, orgFontSize, bankLines, recipientText, okpo: replacements.okpo };
+    if(!headers.has(doc.home_code))headers.set(doc.home_code,await prepareLetterhead(doc.home_code));
+    const letterhead=headers.get(doc.home_code);
+    const ctx={letterhead,recipientText,okpo:replacements.okpo};
     const pages = await splitDocumentItems(bodyBlocks, signatureBlocks, doc, ctx);
     return `
       <div class="od-document-actions no-print">
@@ -954,8 +937,8 @@
     state.currentDoc = list[0];
     state.mode = "show";
     state.previewBack = options && options.returnToEditor ? { mode: "editor", docs: list.slice() } : null;
-    const htmlParts = [];
-    for (const doc of list) htmlParts.push(await renderDocumentPages(doc));
+    const htmlParts = [],headers=new Map();
+    for (const doc of list) htmlParts.push(await renderDocumentPages(doc,headers));
     render(`<div class="gr-app od-preview-app"><div class="od-preview-tools no-print"><button type="button" class="gr-btn" data-od-back>Назад</button><button type="button" class="gr-btn" data-od-print>Друк</button><button type="button" class="gr-btn" data-od-pdf>PDF</button></div><div class="gr-output od-output">${htmlParts.join("")}</div></div>`);
     const out = document.querySelector(".od-output");
     if (window.GrCommon && out) {
@@ -1603,14 +1586,14 @@
         <w:r>
           <w:drawing>
             <wp:inline distT="0" distB="0" distL="0" distR="0">
-              <wp:extent cx="864000" cy="864000"/>
+              <wp:extent cx="6839000" cy="1260000"/>
               <wp:docPr id="1" name="logo"/>
               <a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
                 <a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
                   <pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture">
                     <pic:nvPicPr><pic:cNvPr id="1" name="logo.png"/><pic:cNvPicPr/></pic:nvPicPr>
                     <pic:blipFill><a:blip r:embed="rIdLogo"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>
-                    <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="864000" cy="864000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
+                    <pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="6839000" cy="1260000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>
                   </pic:pic>
                 </a:graphicData>
               </a:graphic>
@@ -1619,10 +1602,6 @@
         </w:r>
       </w:p>
     `;
-  }
-
-  function tableCell(content, width) {
-    return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>${content}</w:tc>`;
   }
 
   function routingTableCell(content, width) {
@@ -1648,49 +1627,12 @@
     `;
   }
 
-  function headerXml(replacements, home) {
-    const orgName = replacements.org || home.name || "";
-    const address = letterHeaderAddress(replacements);
-    const orgFontSize = orgNameFontSizePt(orgName, 30);
-    const bankLines = [
-      replacements.iban ? `IBAN: ${replacements.iban}` : "",
-      replacements.bank ? replacements.bank : "",
-      replacements.mfo ? `МФО: ${replacements.mfo}` : "",
-      replacements.okpo ? `Код ЄДРПОУ: ${replacements.okpo}` : ""
-    ].filter(Boolean).join("\n");
-    const brandText = [
-      wordParagraph(orgName, { size: orgFontSize, color: "1F4B7A", font: "Arial Black" }),
-      address ? wordParagraph(address, { size: 9 }) : "",
-    ].join("");
-    const line = `<w:p><w:pPr><w:spacing w:after="0" w:before="0" w:line="1" w:lineRule="exact"/><w:pBdr><w:bottom w:val="single" w:sz="18" w:space="1" w:color="1F5A9D"/></w:pBdr></w:pPr></w:p>`;
-    return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-      <w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"
-             xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-             xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">
-        <w:tbl>
-          <w:tblPr><w:tblW w:w="0" w:type="auto"/><w:tblBorders><w:top w:val="nil"/><w:left w:val="nil"/><w:bottom w:val="nil"/><w:right w:val="nil"/><w:insideH w:val="nil"/><w:insideV w:val="nil"/></w:tblBorders></w:tblPr>
-          <w:tblGrid><w:gridCol w:w="1350"/><w:gridCol w:w="4984"/><w:gridCol w:w="4438"/></w:tblGrid>
-          <w:tr>
-            ${tableCell(headerLogoDrawing(), 1350)}
-            ${tableCell(brandText, 4984)}
-            ${tableCell(wordParagraph(bankLines, { size: 9 }), 4438)}
-          </w:tr>
-        </w:tbl>
-        ${line}
-      </w:hdr>`;
-  }
-
-  function logoSmallBase64ToUint8Array() {
-    const b64 = window.OUTGOING_DOCUMENTS_LOGO_SMALL_BASE64 || "";
-    if (!b64) throw new Error("OUTGOING_DOCUMENTS_LOGO_SMALL_BASE64 is missing");
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    return bytes;
+  function headerXml() {
+    return '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:hdr xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing">'+headerLogoDrawing()+'</w:hdr>';
   }
 
   function sectionPrXml(headerRelId) {
-    return `<w:sectPr><w:titlePg/><w:headerReference w:type="first" r:id="${headerRelId}"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1850" w:right="567" w:bottom="1134" w:left="567" w:header="280" w:footer="708" w:gutter="0"/></w:sectPr>`;
+    return `<w:sectPr><w:titlePg/><w:headerReference w:type="first" r:id="${headerRelId}"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="2550" w:right="567" w:bottom="1134" w:left="567" w:header="280" w:footer="708" w:gutter="0"/></w:sectPr>`;
   }
 
   async function docxBodyForDoc(doc) {
@@ -1707,7 +1649,7 @@
       ...signaturePrefix,
       ...signatureBlocks.map(block => paragraphXml(block, { noFirstLine: true }))
     ].filter(Boolean).join("");
-    return { body, replacements, home };
+    return { body };
   }
 
   async function buildDocxBlobForDocs(docs) {
@@ -1715,26 +1657,29 @@
     const list = (docs || []).filter(Boolean);
     if (!list.length) throw new Error("No documents");
     const zip = new JSZip();
-    const docParts = [];
+    const docParts = [],headers=new Map();
     const contentHeaderOverrides = [];
     const documentRelationships = ['<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>'];
     for (let index = 0; index < list.length; index++) {
       const relId = `rIdHeader${index + 1}`;
       const headerName = `header${index + 1}.xml`;
       const part = await docxBodyForDoc(list[index]);
+      const code=list[index].home_code;
+      if(!headers.has(code))headers.set(code,await prepareLetterhead(code,true));
+      const png=headers.get(code);
+      zip.file("word/media/letterhead"+index+".png",png,{base64:true});
       contentHeaderOverrides.push(`<Override PartName="/word/${headerName}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.header+xml"/>`);
       documentRelationships.push(`<Relationship Id="${relId}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/header" Target="${headerName}"/>`);
-      zip.folder("word").file(headerName, headerXml(part.replacements, part.home));
-      zip.folder("word").folder("_rels").file(`${headerName}.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/logo.png"/></Relationships>`);
+      zip.folder("word").file(headerName, headerXml());
+      zip.folder("word").folder("_rels").file(`${headerName}.rels`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdLogo" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/letterhead${index}.png"/></Relationships>`);
       if (index < list.length - 1) docParts.push(`${part.body}<w:p><w:pPr>${sectionPrXml(relId)}</w:pPr></w:p>`);
       else docParts.push(`${part.body}${sectionPrXml(relId)}`);
     }
     zip.file("[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>${contentHeaderOverrides.join("")}<Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`);
     zip.folder("_rels").file(".rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`);
     zip.folder("word").folder("_rels").file("document.xml.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${documentRelationships.join("")}</Relationships>`);
-    zip.folder("word").folder("media").file("logo.png", logoSmallBase64ToUint8Array());
     zip.folder("word").file("styles.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr><w:lang w:val="uk-UA" w:eastAsia="uk-UA" w:bidi="uk-UA"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:rPr><w:sz w:val="24"/><w:szCs w:val="24"/><w:lang w:val="uk-UA" w:eastAsia="uk-UA" w:bidi="uk-UA"/></w:rPr></w:style></w:styles>`);
-    zip.folder("word").file("document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${docParts.join("")}</w:body></w:document>`);
+    zip.folder("word").file("document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"><w:body>${docParts.join("")}</w:body></w:document>`);
     return zip.generateAsync({ type: "blob", mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
   }
 
@@ -1783,5 +1728,6 @@
     }
   }
 
+  BankLetterhead.siteProfile=siteLetterhead;
   window.openOutgoingDocuments = openOutgoingDocuments;
 })();
