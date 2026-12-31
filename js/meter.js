@@ -18,6 +18,7 @@
     readingDate: nearestMonthEndIso(),
     readingDateManual: false,
     actReadingDate: "",
+    electricityInputSelected: false,
     chartMonths: 12,
     chartDisabledMeters: new Set(),
     chartDisabledChannels: new Set(),
@@ -263,6 +264,13 @@
   function rememberInput(row, value) {
     if (!row) return;
     state.inputDrafts.set(inputDraftKey(row.dataset.meterId, row.dataset.channelId), value);
+    // Keep the alternate desktop/mobile layout in sync across rotation or resizing.
+    const peer = row.dataset.maMode === "desktop" ? "mobile" : "desktop";
+    const other = document.querySelector(`[data-ma-mode="${peer}"][data-channel-id="${CSS.escape(row.dataset.channelId)}"]`);
+    if (other) {
+      other.querySelector("input").value = value;
+      recalcReadingRow(other);
+    }
     state.inputDirty = true;
   }
 
@@ -273,6 +281,11 @@
   }
 
   function previousValueForAt(meterId, channelId, readingDate) {
+    // The initial load only contains the latest date. A replacement also has its own opening value.
+    if (meterById(meterId)?.resource_type === "electricity") {
+      const saved = valueForReading(readingForMeterAt(meterId,readingDate)?.id,channelId)?.previous_value;
+      if (String(saved ?? "").trim()) return String(saved);
+    }
     const previousReadings = state.readings
       .filter(row => String(row.meter_id) === String(meterId) && row.reading_date < readingDate)
       .sort((a, b) => String(b.reading_date).localeCompare(String(a.reading_date)));
@@ -568,8 +581,14 @@
     return channelsForMeter(meter.id).filter(channel => channel.is_active !== false && channel.is_reading !== false);
   }
 
+  function orderedElectricityMeters() {
+    // Preserve the configured sort_order and name within each group.
+    const nonApartment = meter => meter.is_non_apartment ?? (meter.role !== "resident");
+    return activeMeters("electricity").sort((a, b) => Number(nonApartment(b)) - Number(nonApartment(a)));
+  }
+
   function selectedInputMeters() {
-    if (state.selectedMeterId === ELECTRICITY_GROUP_ID) return activeMeters("electricity");
+    if (state.selectedMeterId === ELECTRICITY_GROUP_ID) return orderedElectricityMeters();
     const meter = selectedMeter();
     return meter ? [meter] : [];
   }
@@ -596,29 +615,32 @@
     return `<th class="ma-history-channel-head ma-history-has-delta" colspan="2">${content}</th>`;
   }
 
-  function inputCell(meter, channel, index, mode, includeDelta) {
+  function inputCell(meter, channel, index, mode, includeDelta, consumption = false) {
     const reading = readingForMeter(meter.id);
     const current = currentValueOrDefaultFor(meter, channel, reading && reading.id, state.readingDate);
     const previous = previousValueFor(meter.id, channel.id);
-    const factor = num(channel.unit_factor, 1) * num(meter.calculation_factor, 1);
+    const factor = num(channel.unit_factor ?? 1, 1) * num(meter.calculation_factor ?? 1, 1);
     const showDelta = channelShowsDelta(channel);
     const renderDelta = includeDelta == null ? showDelta : includeDelta;
     const delta = showDelta && current !== "" && previous !== "" ? readingDelta(current, previous, channel) : null;
     const report = delta == null ? null : delta * factor;
     const autoBounds = autoConsumptionBounds(meter.id, channel.id);
     const deltaId = `ma-delta-${index}`;
-    return `<td data-ma-reading-row data-ma-mode="${escapeHtml(mode || "desktop")}" data-meter-id="${escapeHtml(meter.id)}" data-channel-id="${escapeHtml(channel.id)}" data-previous="${escapeHtml(previous)}" data-factor="${escapeHtml(factor)}" data-min="${escapeHtml(channel.min_consumption ?? "")}" data-max="${escapeHtml(channel.max_consumption ?? "")}" data-auto-min="${escapeHtml(autoBounds.min)}" data-auto-max="${escapeHtml(autoBounds.max)}" data-delta-target="${escapeHtml(deltaId)}">
+    const saved = valueForReading(reading?.id,channel.id);
+    const amount = !consumption ? delta : !state.inputDrafts.has(inputDraftKey(meter.id,channel.id)) &&
+      saved?.report_value != null ? saved.report_value : report;
+    return `${consumption ? `<td data-ma-prev>${escapeHtml(previous || "—")}</td>` : ""}<td data-ma-reading-row data-ma-mode="${escapeHtml(mode || "desktop")}" data-meter-id="${escapeHtml(meter.id)}" data-channel-id="${escapeHtml(channel.id)}" data-previous="${escapeHtml(previous)}" data-factor="${escapeHtml(factor)}" data-min="${escapeHtml(channel.min_consumption ?? "")}" data-max="${escapeHtml(channel.max_consumption ?? "")}" data-auto-min="${escapeHtml(autoBounds.min)}" data-auto-max="${escapeHtml(autoBounds.max)}" data-delta-target="${escapeHtml(deltaId)}">
       <input name="current_value" value="${escapeHtml(current)}">
       <div class="ma-reading-warning" data-ma-warning hidden></div>
       <span data-ma-report hidden>${escapeHtml(report == null ? "" : fmt(report))}</span>
-    </td>${renderDelta ? `<td id="${escapeHtml(deltaId)}" data-ma-delta>${escapeHtml(showDelta && delta != null ? fmt(delta) : "")}</td>` : ""}`;
+    </td>${renderDelta ? `<td id="${escapeHtml(deltaId)}" data-ma-delta ${consumption ? "data-ma-consumption" : ""}>${escapeHtml(showDelta && amount != null ? fmt(amount) : consumption ? "—" : "")}</td>` : ""}`;
   }
 
   function readingInputAttrs(meter, channel, index, mode) {
     const reading = readingForMeter(meter.id);
     const current = currentValueOrDefaultFor(meter, channel, reading && reading.id, state.readingDate);
     const previous = previousValueFor(meter.id, channel.id);
-    const factor = num(channel.unit_factor, 1) * num(meter.calculation_factor, 1);
+    const factor = num(channel.unit_factor ?? 1, 1) * num(meter.calculation_factor ?? 1, 1);
     const showDelta = channelShowsDelta(channel);
     const delta = showDelta && current !== "" && previous !== "" ? readingDelta(current, previous, channel) : null;
     const autoBounds = autoConsumptionBounds(meter.id, channel.id);
@@ -717,6 +739,7 @@
   function renderMeterRowsReadingsTable(meters) {
     const selected = selectedMeter();
     const selectedDate = selected ? actDateForMeter(selected) : "";
+    const electric = meters.every(m => m.resource_type === "electricity");
     const maxChannels = Math.max(1, ...meters.map(meter => readingChannelsFor(meter).length));
     const allDates = allHistoryDatesForMeters(meters);
     const dates = visibleHistoryDates(meters, allDates);
@@ -724,7 +747,7 @@
       const channel = readingChannelsFor(meter)[index];
       return channel && channelShowsDelta(channel);
     }));
-    const tableColspan = 2 + columnShowDelta.reduce((sum, showDelta) => sum + (showDelta ? 2 : 1), 0);
+    const tableColspan = 2 + (electric ? columnShowDelta.filter(Boolean).length : 0) + columnShowDelta.reduce((sum, showDelta) => sum + (showDelta ? 2 : 1), 0);
     const headerPairs = Array.from({ length: maxChannels }, (_, index) => {
       const labels = Array.from(new Set(meters.map(meter => {
         const channel = readingChannelsFor(meter)[index];
@@ -732,6 +755,7 @@
         return [channel.label || channel.code || `Канал ${index + 1}`, channel.input_unit || ""].filter(Boolean).join(" · ");
       }).filter(Boolean)));
       const label = labels.length === 1 ? labels[0] : `Канал ${index + 1}`;
+      if (electric && columnShowDelta[index]) return `<th colspan="3">${escapeHtml(maxChannels === 1 ? "Електроенергія" : label)}</th>`;
       return historyHeaderCell(historyChannelHead(label), columnShowDelta[index]);
     }).join("");
     const renderCells = (meter, date, inputBase) => {
@@ -739,10 +763,18 @@
       const cells = Array.from({ length: maxChannels }, (_x, index) => {
         const channel = channels[index];
         const showDeltaColumn = columnShowDelta[index];
+        const consumption = electric && showDeltaColumn;
+        if (!channel && consumption) return "<td></td><td></td><td></td>";
         if (!channel) return `<td></td>${showDeltaColumn ? `<td></td>` : ""}`;
-        if (inputBase != null) return inputCell(meter, channel, inputBase + index, "desktop", showDeltaColumn);
+        if (inputBase != null) return inputCell(meter, channel, inputBase + index, "desktop", showDeltaColumn, consumption);
         const showDelta = channelShowsDelta(channel);
         const value = readingValueAt(meter, channel, date);
+        if (consumption) {
+          const report = value?.report_value ?? (value?.delta_value == null ? null :
+            num(value.delta_value,0)*num(channel.unit_factor ?? 1, 1)*num(meter.calculation_factor ?? 1, 1));
+          return [value?.previous_value,value?.current_value,report == null ? null : fmt(report)]
+            .map(v => "<td>"+escapeHtml(v == null || v === "" ? "—" : v)+"</td>").join("");
+        }
         return `<td>${escapeHtml(value ? value.current_value : "")}</td>${showDeltaColumn ? `<td>${escapeHtml(showDelta && value && value.delta_value != null ? fmt(value.delta_value) : "")}</td>` : ""}`;
       }).join("");
       return cells;
@@ -750,7 +782,7 @@
     return `<table class="ma-table ma-history-table ma-history-table-by-meter">
       <thead>
         <tr><th rowspan="2">Дата</th><th rowspan="2">Прилад</th>${headerPairs}</tr>
-        <tr>${Array.from({ length: maxChannels }, (_x, index) => columnShowDelta[index] ? `<th>Покази</th><th>Різниця</th>` : "").join("")}</tr>
+        <tr>${Array.from({ length: maxChannels }, (_x, index) => columnShowDelta[index] ? electric ? `<th>Попередні</th><th>Поточні</th><th>Споживання, кВт·год</th>` : `<th>Покази</th><th>Різниця</th>` : "").join("")}</tr>
       </thead>
       <tbody>
         ${meters.map((meter, meterIndex) => `<tr class="ma-input-history-row ${String(meter.id) === String(selected && selected.id) && selectedDate === state.readingDate ? "is-selected" : ""}" data-ma-act-date="${escapeHtml(state.readingDate)}">
@@ -797,7 +829,7 @@
         </article>`;
       }).join("") || `<div class="ma-empty">Немає активних каналів показань.</div>`}
       <div class="ma-mobile-savebar">
-        <button type="button" class="gr-btn gr-btn-primary" data-ma-save-readings>Зберегти показання</button>
+        ${saveIndicator()}
       </div>
     </section>`;
   }
@@ -862,11 +894,17 @@
     return d.toLocaleDateString("uk-UA", { month: "long", year: "numeric" });
   }
 
+  function signatureLine(code, length) {
+    const half = Math.floor(length / 2);
+    return `<span style="white-space:nowrap">${"_".repeat(half)}<span class="ma-ecp-anchor ma-ecp-marker" aria-hidden="true">ECP ${escapeHtml(code)}</span>${"_".repeat(length - half)}</span>`;
+  }
+
   function actTools() {
     return `<div class="ma-act-tools no-print">
       <button type="button" class="gr-btn" data-ma-print-act>Друк</button>
       <button type="button" class="gr-btn" data-ma-pdf-act>PDF</button>
       <button type="button" class="gr-btn" data-ma-word-act>Word</button>
+      ${window.BankElectricityMail && selectedMeter()?.resource_type === "electricity" ? '<button type="button" class="gr-btn gr-btn-primary" data-ma-mail>Відправити</button>' : ""}
     </div>`;
   }
 
@@ -975,7 +1013,7 @@
         </table>
         <div class="ma-act-total">Gcal: <strong>${escapeHtml(energyGcal == null ? "" : fmt(energyGcal))}</strong></div>
         <div class="ma-act-signatures ma-act-signatures-wide">
-          <div>Здав: Голова правління ${escapeHtml(home)}<br><br>______________________________/${escapeHtml(chair)}<br>Конт.тел: ${escapeHtml(phone)}<br><span class="ma-ecp-marker">ECP ${escapeHtml(okpo)}</span></div>
+          <div>Здав: Голова правління ${escapeHtml(home)}<br><br>${signatureLine(okpo, 30)}/${escapeHtml(chair)}<br>Конт.тел: ${escapeHtml(phone)}</div>
           <div>Прийняв ________________________________<br><br>Контролер теплозбуту:____________________</div>
         </div>
       </div>
@@ -988,30 +1026,78 @@
   }
 
   function electricityActRows(readingDate) {
-    return state.meters
-      .filter(meter => meter.is_active !== false && meter.resource_type === "electricity")
+    const active = orderedElectricityMeters()
       .map(meter => {
         const channel = mainReadingChannel(meter);
         const reading = readingForMeterAt(meter.id, readingDate);
         const value = channel ? valueForReading(reading && reading.id, channel.id) : null;
-        const currentValue = value ? value.current_value || "" : "";
+        const currentValue = value?.current_value ?? "";
         const previousValue = channel ? previousValueForAt(meter.id, channel.id, readingDate) : "";
         const savedDelta = value && value.delta_value != null ? num(value.delta_value, NaN) : NaN;
         const delta = Number.isFinite(savedDelta) ? savedDelta : (currentValue !== "" && previousValue !== "" ? readingDelta(currentValue, previousValue, channel) : null);
-        const factor = num(channel && channel.unit_factor, 1) * num(meter.calculation_factor, 1);
+        const factor = num(channel?.unit_factor ?? 1, 1) * num(meter.calculation_factor ?? 1, 1);
         return {
           meter,
           channel,
           current: currentValue,
           previous: previousValue,
           factor,
-          report: delta == null ? null : delta * factor
+          report: value?.report_value ?? (delta == null ? null : delta * factor)
         };
       })
       .filter(row => row.channel);
+    const rows = [];
+    const archived = new Set((electricityData?.homeCode === state.homeCode ? electricityData.archived : [])
+      .filter(r => r.reading_date <= readingDate && String(r.report_month || monthCodeFromDate(r.reading_date)) === String(monthCodeFromDate(readingDate))));
+    for (const row of active) {
+      let replaced = false;
+      for (const old of archived) {
+        if (!row.meter.eic_code || row.meter.eic_code !== old.meter.eic_code) continue;
+        rows.push(old);
+        archived.delete(old);
+        replaced = true;
+      }
+      if (!replaced || row.current !== "") rows.push(row);
+    }
+    return rows.concat([...archived]);
   }
 
+  const electricityActStyles = `
+    .ma-act-electric h2 { font-size:18px; font-weight:400; color:#35495c; }
+    .ma-act-electric h3 { font-size:19px; font-weight:700; }
+    .ma-act-electric-top strong { font-size:18px; }
+    .ma-act-electric .ma-act-continuation strong { font-weight:400; }
+    .ma-electric-table .ma-act-total-row td:first-child { font-weight:400; }
+    .ma-electric-table td strong { font-size:15px; color:#142c40; }
+    .ma-act-electric .ma-act-subtitle { font-size:14px; color:#425264; margin-top:7px; }
+    table.ma-electric-table { border-collapse:separate; border-spacing:0; }
+    .ma-electric-table th, .ma-electric-table td {
+      border:0; border-right:1px solid #b6c2cc; border-bottom:1px solid #b6c2cc;
+      padding:7px 5px; color:#1d2935;
+    }
+    .ma-electric-table tr > :first-child { border-left:1px solid #b6c2cc; }
+    .ma-electric-table thead th {
+      background:#f8fafc; border-top:1px solid #93a4b3; border-bottom-color:#93a4b3;
+      font-size:12px; line-height:1.25; color:#35495c; font-weight:400;
+    }
+    .ma-electric-table .ma-electric-object-row td {
+      background:white; color:#43576a; font-weight:400; font-size:13px; text-align:left;
+    }
+    .ma-electric-table .ma-act-total-row td { background:#f8fafc; color:#193c59; }
+    .ma-electric-table .ma-act-total-row td:first-child { text-align:right; padding-right:12px; }
+  `;
+
   function renderElectricityAct(meter) {
+    if (electricityData?.homeCode === state.homeCode && electricityData.hasArchive.length) {
+      if (electricityData.loading) return "<p>Завантажуємо показання замінених лічильників…</p>";
+      if (electricityData.archiveError) return "<p>Не вдалося завантажити замінені лічильники. Оновіть сторінку.</p>";
+    }
+    if (!document.getElementById("ma-electric-styles")) {
+      const style = document.createElement("style");
+      style.id = "ma-electric-styles";
+      style.textContent = electricityActStyles;
+      document.head.append(style);
+    }
     const actDate = actDateForMeter(meter);
     const rows = electricityActRows(actDate);
     const home = homeName(meter.home_code);
@@ -1025,7 +1111,7 @@
         <div class="ma-act ma-act-electric">
           ${pageIndex === 0 ? `
           <table class="ma-act-plain-table ma-act-electric-top"><tbody><tr>
-            <td>Код ЄДРПОУ: <strong>${escapeHtml(homeOkpo(meter.home_code))}</strong></td>
+            <td>Код ЄДРПОУ: ${escapeHtml(homeOkpo(meter.home_code))}</td>
             <td>Особовий рахунок: <strong>${escapeHtml(meter.operator_account || "")}</strong></td>
           </tr></tbody></table>
           <h2>Звіт про покази засобів обліку електричної енергії</h2>
@@ -1048,16 +1134,16 @@
             </colgroup>
             <thead>
               <tr>
-                <th>№ з/п</th>
-                <th>Дата зняття показів</th>
+                <th>№</th>
+                <th>Дата зняття<br>показів</th>
                 <th>Найменування приєднання</th>
                 <th>EIC-код</th>
-                <th>№ електро-<br>лічильника</th>
+                <th>№ лічильника</th>
                 <th>Тип вимірювань</th>
                 <th>Поточні</th>
-                <th>Поперед-<br>ні</th>
-                <th class="ma-el-factor-head">Розрахун-<br>ковий коефі-<br>цієнт</th>
-                <th>Обсяг спожи-вання, кВт*г</th>
+                <th>Попередні</th>
+                <th>Розрах.<br>коеф.</th>
+                <th>Споживання,<br>кВт·год</th>
               </tr>
             </thead>
             <tbody>
@@ -1070,7 +1156,7 @@
                   : ([row.meter.connection_name, row.meter.object_name].filter(Boolean).join("; ") || row.meter.name || "");
                 return `<tr>
                   <td>${offset + rowIndex + 1}</td>
-                  <td>${escapeHtml(dateLabel(actDate))}</td>
+                  <td>${escapeHtml(dateLabel(row.reading_date || actDate))}</td>
                   <td>${escapeHtml(connectionLabel)}</td>
                   <td>${escapeHtml(row.meter.eic_code || "")}</td>
                   <td><span class="${modelClass}">${escapeHtml(model)}</span>${model && row.meter.meter_number ? "<br>" : ""}${escapeHtml(row.meter.meter_number || "")}</td>
@@ -1086,7 +1172,7 @@
           </table>
           ${opts.isLast ? `
           <table class="ma-act-plain-table ma-act-sign-table"><tbody><tr>
-            <td>Голова правління___________________/${escapeHtml(chair)}<br>${escapeHtml(dateLabel(actDate))}<span class="ma-ecp-anchor" aria-hidden="true"></span></td>
+            <td>Голова правління${signatureLine(homeOkpo(meter.home_code), 19)}/${escapeHtml(chair)}<br>${escapeHtml(dateLabel(actDate))}</td>
             <td>Оператор системи розподілу прийняв:<br><br>________________ / ____________________</td>
           </tr></tbody></table>
           ` : ""}
@@ -1107,7 +1193,7 @@
 
   function electricityMeterSign(meter) {
     const relation = state.relations.find(row => String(row.child_meter_id) === String(meter && meter.id));
-    const relationSign = Number(relation && relation.sign);
+    const relationSign = Number(meter?.sign ?? relation?.sign);
     if (relationSign === -1 || relationSign === 1) return relationSign;
     return String(meter && meter.role || "").toLowerCase() === "resident" ? -1 : 1;
   }
@@ -1569,6 +1655,291 @@
     </div>`;
   }
 
+  let electricityData = null;
+
+  async function archiveReadings(meters) {
+    if (!meters.length) return [];
+    const ids = meters.map(m => m.id);
+    const [channels,relations,readings] = await Promise.all([
+      loadMeterChannelsInBatches(ids),loadMeterRelationsInBatches(ids),loadMeterReadingsInBatches(ids)
+    ]);
+    const devices = new Map(meters.map(m => [m.id,{...m,sign:relations.find(r=>r.child_meter_id===m.id)?.sign}]));
+    const byChannel = new Map(channels.filter(c=>c.is_reading!==false && channelShowsDelta(c)).map(c=>[c.id,c]));
+    const rows = [];
+    for (const reading of readings) {
+      const meter = devices.get(reading.meter_id);
+      for (const v of reading.meter_reading_values || []) {
+        const channel = byChannel.get(v.channel_id);
+        if (!channel || !meter) continue;
+        const factor = num(meter.calculation_factor ?? 1, 1)*num(channel.unit_factor ?? 1, 1);
+        const delta = v.delta_value ?? (String(v.current_value ?? "").trim() && String(v.previous_value ?? "").trim() ? readingDelta(v.current_value,v.previous_value,channel) : null);
+        const report = v.report_value ?? (delta == null ? null : num(delta,0)*factor);
+        rows.push({meter,channel,factor,report,current:v.current_value,previous:v.previous_value,
+          reading_date:reading.reading_date,report_month:reading.report_month});
+      }
+    }
+    return rows.sort((a,b)=>a.reading_date.localeCompare(b.reading_date));
+  }
+
+  async function loadElectricityData(homeCode, archived) {
+    const data = electricityData = {homeCode, hasArchive:archived, loading:true, tariffs:[], archived:[]};
+    try {
+      const [mapping, archive] = await Promise.all([
+        client.from("electricity_profiles").select("profile").eq("home_code", homeCode),
+        archiveReadings(archived).then(data=>({data}),error=>({error}))
+      ]);
+      data.archived = archive.data || [];
+      data.archiveError = !!archive.error;
+      if (archive.error) console.error(archive.error);
+      if (mapping.error) throw mapping.error;
+      const profile = mapping.data[0]?.profile || 0;
+      const rates = await client.from("electricity_tariffs").select("profile,date,tariff")
+        .or("profile.lt.1,profile.eq." + profile).order("date", {ascending:false}).order("profile", {ascending:false});
+      if (rates.error) throw rates.error;
+      data.tariffs = rates.data;
+    } catch (error) {
+      console.error(error);
+      data.error = true;
+    } finally {
+      data.loading = false;
+      if (data === electricityData && homeCode === state.homeCode) {
+        refreshElectricity();
+        const selected = selectedMeter();
+        if (archived.length && selected?.resource_type === "electricity") {
+          document.querySelectorAll(".ma-desktop-act,.ma-mobile-act").forEach(host=>{
+            host.innerHTML = renderAct(selected);
+            bindActEvents(host);
+          });
+        }
+      }
+    }
+  }
+
+  function electricityGroup(meter) {
+    const relation = meter.sign ?? state.relations.find(r => r.child_meter_id === meter.id)?.sign;
+    const negative = Number(relation) === -1;
+    // Some imported building inputs are marked resident despite their transformer ratio.
+    if (!negative && (meter.role === "main" || (meter.is_non_apartment && meter.role === "resident" &&
+        Number(meter.calculation_factor) > 1 && relation == null))) return "main";
+    if (negative || (relation == null && meter.role === "resident")) return meter.is_non_apartment ? "deduct" : "flats";
+    return "other";
+  }
+
+  function electricityMonth(date) {
+    return {date, ids:new Set(), counts:{main:0, flats:0, other:0, deduct:0}, missing:0, main:[0,0,0], flats:[0,0,0], other:[0,0,0], deduct:[0,0,0],
+      hasMain:false, hasDeduct:false, hasData:false};
+  }
+
+  function addElectricity(month, group, previous, current, consumption) {
+    month.hasMain ||= group === "main";
+    month.hasDeduct ||= group === "deduct";
+    if (consumption == null || !Number.isFinite(consumption)) {
+      month.missing++;
+      return;
+    }
+    month.hasData = true;
+    const row = month[group];
+    [previous,current,consumption].forEach((value,i) => {
+      row[i] = row[i] == null || value == null ? null : row[i] + value;
+    });
+  }
+
+  function electricityBalance(month, expected) {
+    const {main, flats, other, deduct} = month;
+    const subtract = (a,b) => a.map((v,i) => v == null || b[i] == null ? null : v - b[i]);
+    const base = subtract(subtract(main,flats),deduct);
+    const loss = month.hasMain && month.counts.other >= expected.other ? subtract(base,other) : [null,null,null];
+    const payable = month.hasMain ? base : subtract(subtract(other,flats),deduct);
+    const price = electricityData.tariffs.find(t => t.date <= month.date)?.tariff;
+    const partial = month.missing || electricityData.archiveError || !state.historyLoaded ||
+      Object.keys(expected).some(group => !(group === "other" && month.hasMain) && month.counts[group] < expected[group]);
+    return {price, loss, payable, partial, valid:month.hasData && !partial};
+  }
+
+  function electricityHistory(meters, draft) {
+    const months = new Map(), readings = new Map();
+    const groups = new Map(meters.map(m => [m.id,electricityGroup(m)]));
+    const draftMonth = draft && monthCodeFromDate(draft.date);
+    const factors = new Map();
+    for (const m of meters) for (const c of readingChannelsFor(m).filter(channelShowsDelta))
+      factors.set(c.id, Number(m.calculation_factor ?? 1) * Number(c.unit_factor ?? 1));
+    function getMonth(row) {
+      const key = row.report_month || monthCodeFromDate(row.reading_date);
+      if (!months.has(key)) months.set(key,draft || electricityMonth(row.reading_date));
+      const month = months.get(key);
+      if (month.date < row.reading_date) month.date = row.reading_date;
+      return month;
+    }
+    for (const r of state.readings) {
+      if (draft && (r.reading_date >= draft.date || (r.report_month || monthCodeFromDate(r.reading_date)) !== draftMonth)) continue;
+      if (groups.has(r.meter_id)) readings.set(r.id,r);
+    }
+    for (const v of state.values) {
+      const r = readings.get(v.reading_id);
+      if (!r || !factors.has(v.channel_id)) continue;
+      const month = getMonth(r), factor = factors.get(v.channel_id);
+      if (!month.ids.has(r.meter_id)) month.counts[groups.get(r.meter_id)]++;
+      month.ids.add(r.meter_id);
+      const weighted = x => x == null || String(x).trim() === "" ? null : num(x,NaN) * factor;
+      addElectricity(month,groups.get(r.meter_id),weighted(v.previous_value),weighted(v.current_value),
+        v.report_value == null ? weighted(v.delta_value) : Number(v.report_value));
+    }
+    for (const row of electricityData.archived) {
+      if (draft && (row.reading_date > draft.date || (row.report_month || monthCodeFromDate(row.reading_date)) !== draftMonth)) continue;
+      const month = getMonth(row);
+      const group = electricityGroup(row.meter);
+      const replacement = meters.find(m=>m.eic_code && m.eic_code===row.meter.eic_code);
+      const id = replacement?.id ?? row.meter.id;
+      if (!month.ids.has(id)) month.counts[group]++;
+      month.ids.add(id);
+      const weighted = value => String(value ?? "").trim() ? num(value,NaN)*row.factor : null;
+      addElectricity(month,group,weighted(row.previous),weighted(row.current),row.report);
+    }
+    return months;
+  }
+
+  function electricityInput(container, meters) {
+    const month = electricityMonth(state.readingDate);
+    electricityHistory(meters,month);
+    const byId = new Map(meters.map(m => [String(m.id),m]));
+    const readings = new Map(state.readings.filter(r => r.reading_date === state.readingDate).map(r => [r.id,r.meter_id]));
+    const saved = new Map(state.values.filter(v => readings.has(v.reading_id)).map(v => [v.channel_id,v]));
+    for (const row of container.querySelectorAll('[data-ma-reading-row][data-ma-mode="desktop"]')) {
+      const m = byId.get(row.dataset.meterId), c = channelById(row.dataset.channelId);
+      if (!m || !c || !channelShowsDelta(c)) continue;
+      const key = inputDraftKey(m.id,c.id), v = saved.get(c.id);
+      const current = state.inputDrafts.get(key) ?? v?.current_value ?? row.querySelector("input")?.value;
+      const previous = v?.previous_value || row.dataset.previous;
+      if (!String(current ?? "").trim()) continue;
+      if (!month.ids.has(m.id)) month.counts[electricityGroup(m)]++;
+      month.ids.add(m.id);
+      const factor = Number(row.dataset.factor);
+      const delta = String(previous ?? "").trim() ? readingDelta(current,previous,c) : null;
+      const report = !state.inputDrafts.has(key) && v?.report_value != null ? Number(v.report_value) :
+        delta == null ? null : delta * factor;
+      addElectricity(month,electricityGroup(m),previous ? num(previous,NaN)*factor : null,num(current,NaN)*factor,report);
+    }
+    return month;
+  }
+  function electricityMoney(kwh, price) {
+    if (kwh == null || price == null) return "—";
+    return Number((kwh * price).toFixed(8)).toLocaleString("uk-UA",{minimumFractionDigits:2, maximumFractionDigits:2});
+  }
+
+  function electricityDetails(month, result) {
+    const {price,loss,payable,valid} = result;
+    const rows = [["Основні",month.counts.main ? month.main : []],["Квартири (−)",month.counts.flats ? month.flats : []],["Неквартирні",month.counts.other ? month.other : []]];
+    if (month.hasDeduct) rows.push(["Неквартирні (−)",month.deduct]);
+    rows.push(["Втрати",valid ? loss : []],["Споживання",valid ? payable : []]);
+    return '<div class="ma-balance-scroll"><table class="ma-table"><thead><tr><th>Група</th><th>Попередні</th><th>Поточні</th><th>Різниця, кВт·год</th><th>Сума, грн</th></tr></thead><tbody>' +
+      rows.map(([label,row]) => '<tr><td>'+label+'</td>'+[0,1,2].map(i => '<td>'+(row[i] == null ? "—" : fmt(row[i]))+'</td>').join("")+
+        '<td>'+electricityMoney(row[2],price)+'</td></tr>').join("")+'</tbody></table></div>'+
+      '<small>Покази з урахуванням коефіцієнтів. У підсумкових рядках попередні й поточні значення є розрахунковими. Фіксовані обсяги входять лише до споживання. '+(month.hasMain ?
+        'Споживання = основні − квартири − інші відрахування. Втрати = споживання − неквартирні.' :
+        'Споживання = неквартирні − квартири − інші відрахування. Без основного лічильника втрати не визначаються.')+'</small>';
+  }
+
+  function refreshElectricity(inputOnly = false) {
+    const root = document.querySelector("[data-ma-balance]");
+    if (!root || state.selectedMeterId !== ELECTRICITY_GROUP_ID) return;
+    const data = electricityData, meters = selectedInputMeters();
+    if (!data || data.homeCode !== state.homeCode || data.loading) return;
+    if (data.error) {
+      root.querySelector("[data-ma-rate]").textContent = "Не вдалося отримати тарифи. Оновіть сторінку.";
+      return;
+    }
+    const app = root.closest(".ma-app");
+    const complex = meters.length > 5 || meters.some(m => electricityMeterSign(m) < 0 || electricityGroup(m) === "main" && meters.length > 1);
+    const input = electricityInput(app,meters);
+    const rate = data.tariffs.find(t => t.date <= state.readingDate);
+    const expected = {main:0, flats:0, other:0, deduct:0};
+    for (const m of meters) expected[electricityGroup(m)]++;
+    const result = m => electricityBalance(m,expected);
+    const dateText = date => window.BankPresentation?.date(date) || dateLabel(date).replace(/^0/,"");
+    const caption = (m, summary = false) => {
+      const r = result(m);
+      const rateLabel = r.price == null ? "тариф не задано" : fmt(r.price)+" грн/кВт·год";
+      const total = r.valid ? fmt(r.payable[2])+" кВт·год · "+electricityMoney(r.payable[2],r.price)+" грн" :
+        !state.historyLoaded ? "Очікуємо повну історію" : "Неповні дані ("+m.ids.size+" з "+meters.length+")";
+      const notice = r.valid && m.hasMain && r.loss[2] == null ? " · бракує неквартирних показань для втрат" : "";
+      if (summary) {
+        const mutedRate = '<span style="color:#667085">'+rateLabel+'</span>';
+        if (!r.valid) return total+" · "+mutedRate;
+        const amount = r.price == null ? "" : " · <strong>"+electricityMoney(r.payable[2],r.price)+" грн</strong>";
+        return fmt(r.payable[2])+" кВт·год · "+mutedRate+notice+amount;
+      }
+      return '<strong>'+total+'</strong> · '+rateLabel+notice;
+    };
+    const cells = (tr,m) => {
+      const r = m && result(m);
+      const values = [r?.valid ? fmt(r.payable[2]) : "—", r?.valid ? electricityMoney(r.payable[2],r.price) : "—"];
+      values.forEach((v,i) => {
+        const td = tr.querySelector('[data-total="'+i+'"]') || tr.insertCell();
+        td.dataset.total = i;
+        td.textContent = v;
+        td.title = r?.valid ? (r.price == null ? "Тариф не задано" : fmt(r.price)+" грн/кВт·год") : "Неповні показання";
+      });
+    };
+    app.querySelectorAll(".ma-history-table-wide .ma-input-history-row").forEach(tr => cells(tr,input));
+    const live = root.querySelector("[data-ma-live]");
+    const meter = selectedMeter();
+    const useInput = inputOnly || state.electricityInputSelected ||
+      (!state.actReadingDate && input.hasData);
+    const selectedDate = useInput ? state.readingDate : actDateForMeter(meter);
+    app.querySelectorAll(".ma-history-table tr[data-ma-act-date]").forEach(row => {
+      const selected = useInput ? row.classList.contains("ma-input-history-row") :
+        row.classList.contains("ma-history-row") && row.dataset.maActDate === selectedDate;
+      row.classList.toggle("is-selected",selected);
+    });
+    const months = inputOnly ? null : electricityHistory(meters);
+    const month = useInput ? input : months.get(monthCodeFromDate(selectedDate)) || electricityMonth(selectedDate);
+    const balance = result(month);
+    live.innerHTML = '<div class="ma-balance-line"><span>'+caption(month,true)+'</span></div>'+
+      (complex && month.hasData ? electricityDetails(month,balance) : "");
+    const amount = balance.valid && balance.price != null
+      ? Math.round(Number((balance.payable[2]*balance.price).toFixed(8))*100)/100 : 0;
+    if (window.BankPayments?.electricitySummary) {
+      const line = live.querySelector(".ma-balance-line");
+      const details = document.createElement("small");
+      details.textContent = fmt(balance.payable[2])+" кВт·год · "+fmt(balance.price)+" грн/кВт·год";
+      if (month.hasMain && balance.loss[2] == null) details.textContent += " · бракує неквартирних показань для втрат";
+      const complete = balance.valid && balance.price != null;
+      if (complete) line.before(details);
+      window.BankPayments.electricitySummary({line,data,date:month.date,consumption:complete ? amount : null,
+        canPay:canEditHome(state.homeCode),contract:meter.contract_number,
+        contractDate:meter.contract_date,account:meter.operator_account});
+    }
+    if (inputOnly) return;
+    app.querySelectorAll(".ma-history-table-wide").forEach(table => {
+      if (!table.querySelector("[data-total-head]")) {
+        table.tHead.rows[0].insertAdjacentHTML("beforeend",'<th data-total-head rowspan="2">Разом, кВт·год</th><th rowspan="2">Сума, грн</th>');
+        table.querySelectorAll("tbody td[colspan]").forEach(td => td.colSpan += 2);
+      }
+      table.querySelectorAll(".ma-history-row").forEach(tr => cells(tr,months.get(monthCodeFromDate(tr.dataset.maActDate))));
+    });
+    const history = root.querySelector("[data-ma-months]");
+    if (complex) {
+      const sorted = [...months.values()].sort((a,b) => b.date.localeCompare(a.date));
+      const selected = monthCodeFromDate(state.actReadingDate || sorted[0]?.date);
+      history.innerHTML = '<h3>Розрахунок за місяцями</h3><div class="ma-month-list">'+sorted.map(m =>
+        '<details '+(selected === monthCodeFromDate(m.date) ? "open" : "")+'><summary>'+dateText(m.date)+' · '+caption(m)+'</summary>'+
+        electricityDetails(m,result(m))+'</details>').join("")+'</div>';
+    }
+    const tools = root.querySelector("[data-ma-rate]");
+    tools.textContent = data.archiveError ? "Архів недоступний. Підсумки неповні. " : "";
+    if (window.BankElectricityTariffs && canEditHome(state.homeCode)) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "gr-btn";
+      button.textContent = "Змінити тариф";
+      button.onclick = () => window.BankElectricityTariffs({homeCode:data.homeCode,date:state.readingDate,price:rate?.tariff,
+        history:data.tariffs,onSaved:() => {
+          if (data.homeCode === state.homeCode) loadElectricityData(data.homeCode,data.hasArchive);
+        }});
+      tools.append(button);
+    }
+  }
+
   function renderReadings() {
     const meters = selectedInputMeters();
     const electricityWide = state.selectedMeterId === ELECTRICITY_GROUP_ID && meters.length < 6;
@@ -1577,7 +1948,7 @@
         <h3>Показання та історія</h3>
         <div class="ma-reading-tools">
           ${state.historyLoading ? `<span class="ma-history-loading" data-ma-history-status>Завантажую попередні місяці...</span>` : ""}
-          <button type="button" class="gr-btn gr-btn-primary" data-ma-save-readings>Зберегти показання</button>
+          ${saveIndicator()}
         </div>
       </div>
       <div class="ma-history-scroll">
@@ -1598,6 +1969,7 @@
           <main class="ma-main">
             ${renderReadings()}
             ${renderMobileView(selectedInputMeters(), selected)}
+            ${state.selectedMeterId === ELECTRICITY_GROUP_ID ? '<section class="ma-panel ma-balance" data-ma-balance><div data-ma-rate>Завантаження тарифів…</div><div data-ma-live></div><div data-ma-months></div></section>' : ""}
             <div class="ma-desktop-act">${renderAct(selected)}</div>
             <div class="ma-desktop-chart">${renderMeterChart()}</div>
           </main>
@@ -1643,9 +2015,14 @@
         state.relations = [];
         return;
       }
-      state.meters = metersData || [];
+      // Lavanda 0492 is outside the managed list. Keep its records out of both entry and billing.
+      const managed = (metersData || []).filter(m => m.resource_type !== "electricity" ||
+        (String(m.eic_code || "").trim() !== "62Z7924314808998" &&
+         !/^0492\.\s*телекомунікаційне обладнання вул\. Добровольців, буд\. 4$/iu.test(String(m.name || "").trim())));
+      state.meters = managed.filter(meter => meter.is_active !== false);
       applyChartMeterDefaults();
       const hasElectricity = state.meters.some(meter => meter.is_active !== false && meter.resource_type === "electricity");
+      if (hasElectricity) loadElectricityData(state.homeCode, managed.filter(m => m.resource_type === "electricity" && m.is_active === false));
       const selectedExists = state.selectedMeterId === ELECTRICITY_GROUP_ID
         ? hasElectricity
         : state.meters.some(m => String(m.id) === String(state.selectedMeterId));
@@ -1715,31 +2092,50 @@
 
   async function loadHistoryInBackground(meterIds, generation) {
     try {
-      const readingsData = await loadMeterReadingsInBatches(meterIds);
+      if (generation !== state.loadGeneration) return;
+      const readingsData = await loadMeterReadingsInBatches(meterIds, generation);
       if (generation !== state.loadGeneration) return;
       applyReadingsData(readingsData);
       state.historyLoaded = true;
+      if (pendingReadings.size) flushReadings();
     } catch (error) {
       if (generation !== state.loadGeneration) return;
       console.error(error);
-      show("Не вдалося завантажити повну історію показань", "err", 7000);
+      state.historyLoaded = false;
+      const code = String(error?.code || error?.status || "").replace(/[^a-z0-9_-]/gi, "").slice(0, 24);
+      show("Не вдалося завантажити повну історію показань" + (code ? " (" + code + ")" : "") + ". Натисніть «Повторити» біля історії.", "err", 9000);
     } finally {
       if (generation !== state.loadGeneration) return;
       state.historyLoading = false;
       const activeInput = document.activeElement && document.activeElement.closest && document.activeElement.closest("[data-ma-reading-row]");
-      if (!state.inputDirty && !activeInput) {
+      if (!activeInput) {
         render();
-      } else {
-        document.querySelectorAll("[data-ma-history-status]").forEach(node => {
-          node.textContent = "Історію завантажено";
-          node.classList.add("is-loaded");
-        });
-        if (!state.inputDirty && activeInput) {
-          activeInput.addEventListener("blur", () => {
-            if (!state.inputDirty && generation === state.loadGeneration) render();
-          }, { once: true });
-        }
+        return;
       }
+      for (const row of document.querySelectorAll("[data-ma-reading-row]")) {
+        if (meterById(row.dataset.meterId)?.resource_type !== "electricity") continue;
+        row.dataset.previous = previousValueFor(row.dataset.meterId,row.dataset.channelId);
+        const prev = row.previousElementSibling;
+        if (prev?.hasAttribute("data-ma-prev")) prev.textContent = row.dataset.previous || "—";
+        recalcReadingRow(row);
+      }
+      refreshElectricity();
+      // Keep the focused field intact. Drafts restore all edits when the user leaves it.
+      document.querySelectorAll("[data-ma-history-status]").forEach(node => {
+        node.textContent = state.historyLoaded ? "Історію завантажено" : "Історія недоступна";
+      });
+      if (!state.historyLoaded) {
+        document.querySelectorAll(".ma-reading-tools, .ma-mobile-savebar").forEach(bar => {
+          if (!bar.querySelector("[data-ma-retry]")) bar.prepend(historyRetryButton());
+        });
+      }
+      activeInput.querySelector("input")?.addEventListener("blur", () => {
+        setTimeout(() => {
+          if (generation === state.loadGeneration && activeInput.isConnected &&
+              !document.activeElement?.closest("[data-ma-reading-row]") && !state.historyLoading &&
+              !document.querySelector("dialog[open]")) render();
+        }, 150);
+      }, { once: true });
     }
   }
 
@@ -1757,26 +2153,67 @@
     return results.flat();
   }
 
-  async function loadMeterReadingsInBatches(meterIds) {
-    const pageSize = 1000;
-    const batches = splitIntoBatches(meterIds, 20);
-    const results = await Promise.all(batches.map(async batch => {
-      const rows = [];
-      for (let from = 0; ; from += pageSize) {
-        const { data, error } = await client
-          .from("meter_readings")
-          .select("*,meter_reading_values(*)")
-          .in("meter_id", batch)
-          .order("reading_date", { ascending: false })
-          .range(from, from + pageSize - 1);
-        if (error) throw error;
-        const page = data || [];
-        rows.push(...page);
-        if (page.length < pageSize) break;
+  function historyRetryButton() {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "gr-btn";
+    button.dataset.maRetry = "1";
+    button.textContent = "Повторити завантаження історії";
+    button.onclick = async () => {
+      if (state.historyLoading) return;
+      state.historyLoading = true;
+      button.disabled = true;
+      try {
+        await loadHistoryInBackground(state.meters.map(m => m.id), state.loadGeneration);
+      } finally {
+        if (state.historyLoaded) button.remove();
+        else button.disabled = false;
       }
-      return rows;
-    }));
-    return results.flat();
+    };
+    return button;
+  }
+
+  async function loadMeterReadingsInBatches(meterIds, generation = state.loadGeneration) {
+    const batches = splitIntoBatches(meterIds, 20);
+    const pageSize = 250;
+    const results = [];
+    let next = 0;
+    let failed = false;
+    async function worker() {
+      while (!failed && next < batches.length) {
+        const batch = batches[next++];
+        for (let from = 0; ; from += pageSize) {
+          let page;
+          for (let attempt = 0; ; attempt++) {
+            if (failed || generation !== state.loadGeneration) return;
+            try {
+              const { data, error, status } = await client
+                .from("meter_readings")
+                .select("id,meter_id,reading_date,report_month,meter_reading_values(reading_id,channel_id,previous_value,current_value,delta_value,report_value)")
+                .in("meter_id", batch)
+                .order("reading_date", { ascending: false })
+                .order("id", { ascending: true })
+                .range(from, from + pageSize - 1);
+              // An exact multiple of pageSize can end with an out-of-range response.
+              if (from && status === 416 && error?.code === "PGRST103") { page = []; break; }
+              if (error) throw Object.assign(new Error(error.message), {code:error.code, status});
+              page = data || [];
+              break;
+            } catch (error) {
+              if (attempt >= 2 || (error.status >= 400 && error.status < 500 && ![408,429].includes(error.status))) {
+                failed = true;
+                throw error;
+              }
+              await new Promise(resolve => setTimeout(resolve, 400 * (attempt + 1)));
+            }
+          }
+          results.push(...page);
+          if (page.length < pageSize) break;
+        }
+      }
+    }
+    await Promise.all([worker(), worker()]);
+    return results;
   }
 
   async function loadRecentMeterReadingsInBatches(meterIds, includeDate) {
@@ -1829,98 +2266,190 @@
     return result;
   }
 
-  async function upsertReading(meterId, date) {
-    const payload = {
-      meter_id: meterId,
-      reading_date: date,
-      report_month: monthCodeFromDate(date),
-      source: "manual"
-    };
-    const { data, error } = await client
-      .from("meter_readings")
-      .upsert(payload, { onConflict: "meter_id,reading_date" })
-      .select("*")
-      .single();
-    if (error) throw error;
-    return data;
+  const pendingReadings = new Map();
+  let writing = false;
+  let inFlight;
+  function flushReadings() {
+    if (writing) return inFlight;
+    inFlight = writePendingReadings();
+    return inFlight;
+  }
+  let saveTimer;
+  let savedHome = "";
+
+  function saveIndicator() {
+    return '<span data-ma-autosave role="status"></span>';
   }
 
-  async function saveReadings() {
-    if (!canEditHome(state.homeCode)) return show("Немає прав на зміну показань цього будинку", "warn");
-    const mode = window.matchMedia && window.matchMedia("(max-width: 1024px)").matches ? "mobile" : "desktop";
-    const rows = Array.from(document.querySelectorAll(`[data-ma-reading-row][data-ma-mode="${mode}"]`));
-    const warnings = collectValidationWarnings(rows, true);
-    if (warnings.length) {
-      const message = `${warnings.join("\n")}\n\nВсе одно зберегти?`;
-      const ok = typeof showConfirmDialog === "function"
-        ? await showConfirmDialog({
-          title: "Попередження при збереженні",
-          message,
-          okText: "Зберегти",
-          cancelText: "Скасувати"
-        })
-        : confirm(message);
-      if (!ok) {
-        show("Збереження скасовано", "warn");
-        return;
-      }
-    }
-    const grouped = new Map();
-    rows.forEach(row => {
-      const current = String(row.querySelector('[name="current_value"]')?.value || "").trim();
-      if (!current) return;
-      const meterId = row.dataset.meterId;
-      if (!grouped.has(meterId)) grouped.set(meterId, []);
-      grouped.get(meterId).push(row);
+  function updateSaveStatus() {
+    const jobs = [...pendingReadings.values()].filter(j => j.home === state.homeCode);
+    const failed = jobs.some(j => j.error);
+    const warnings = jobs.some(j => j.warnings?.length);
+    const text = !jobs.length ? (savedHome === state.homeCode ? "Збережено" : "") :
+      failed ? "Не збережено" : !state.historyLoaded ? "Очікуємо історію" :
+      jobs.some(j => j.invalid) ? "Незавершене значення" :
+      warnings ? "Потрібна перевірка" : "Збереження…";
+    document.querySelectorAll("[data-ma-autosave]").forEach(host => {
+      host.textContent = text;
+      if (!failed && !warnings) return;
+      const action = document.createElement("button");
+      action.type = "button";
+      action.className = "gr-btn";
+      action.textContent = failed ? "Повторити" : "Перевірити";
+      action.onclick = async () => {
+        const selected = jobs.filter(j => failed ? j.error : j.warnings?.length);
+        if (!failed) {
+          const message = selected.flatMap(j => j.warnings).join("\n") + "\n\nЗберегти ці показання?";
+          const ok = typeof showConfirmDialog === "function"
+            ? await showConfirmDialog({title:"Перевірка показань",message,okText:"Зберегти",cancelText:"Скасувати"})
+            : confirm(message);
+          if (!ok) return;
+        }
+        for (const job of selected) {
+          if (!failed) job.approved = true;
+          job.warnings = null;
+          job.error = false;
+        }
+        flushReadings();
+      };
+      host.append(" ",action);
     });
-    if (!grouped.size) return show("Немає заповнених показань", "warn");
-    const saveDate = state.readingDate;
-    const saveHome = state.homeCode;
-    const savedDrafts = [];
-    try {
-      for (const [meterId, groupRows] of grouped.entries()) {
-        const reading = await upsertReading(meterId, saveDate);
-        const payload = groupRows.map(row => {
-          const current = String(row.querySelector('[name="current_value"]')?.value || "").trim();
-          savedDrafts.push({ key: inputDraftKey(meterId, row.dataset.channelId, saveDate), value: row.querySelector('[name="current_value"]')?.value });
-          const previous = String(row.dataset.previous || "").trim();
-          const channel = channelById(row.dataset.channelId);
-          const showDelta = channelShowsDelta(channel || {});
-          const delta = showDelta && current !== "" && previous !== "" ? readingDelta(current, previous, channel) : null;
-          const factor = num(row.dataset.factor, 1);
-          return {
-            reading_id: reading.id,
-            channel_id: row.dataset.channelId,
-            current_value: current,
-            previous_value: previous,
-            previous_manual: false,
-            delta_value: delta,
-            report_value: delta == null ? null : delta * factor
-          };
-        });
-        const { error } = await client
-          .from("meter_reading_values")
-          .upsert(payload, { onConflict: "reading_id,channel_id" });
-        if (error) throw error;
-      }
-      show("Показання збережено", "ok");
-      if (state.homeCode !== saveHome) return;
-      for (const draft of savedDrafts) {
-        if (state.inputDrafts.get(draft.key) === draft.value) state.inputDrafts.delete(draft.key);
-      }
-      if (state.readingDate === saveDate) state.actReadingDate = saveDate;
-      const generation = ++state.loadGeneration;
-      await loadChildren({ recentOnly: true, includeDate: state.readingDate });
-      state.inputDirty = state.inputDrafts.size > 0;
-      state.historyLoading = true;
-      state.historyLoaded = false;
-      render();
-      setTimeout(() => loadHistoryInBackground(state.meters.map(meter => meter.id).filter(Boolean), generation), 0);
-    } catch (err) {
-      console.error(err);
-      show("Не вдалося зберегти показання", "err", 7000);
-    }
   }
+
+  function queueReading(row) {
+    const {meterId,maMode} = row.dataset;
+    const date = state.readingDate, home = state.homeCode;
+    const key = JSON.stringify([home,date,meterId]);
+    if (!canEditHome(home)) return;
+    const group = row.closest("tr,.ma-mobile-card");
+    const rows = Array.from(group.querySelectorAll("[data-ma-reading-row]"))
+      .filter(r => r.dataset.meterId === meterId && r.dataset.maMode === maMode)
+      .map(r => r.cloneNode(true));
+    pendingReadings.set(key,{key,home,date,meterId,rows,drafts:state.inputDrafts});
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(flushReadings,800);
+    updateSaveStatus();
+  }
+
+  function prepareReading(job) {
+    const {meterId,date,rows} = job;
+    const reading = readingForMeterAt(meterId,date);
+    const changes = [], defaults = [], filled = [];
+    for (const row of rows) {
+      const channel = channelById(row.dataset.channelId);
+      if (!channel) continue;
+      const key = inputDraftKey(meterId,channel.id,date);
+      const changed = state.inputDrafts.has(key);
+      const saved = valueForReading(reading?.id,channel.id);
+      const raw = changed ? state.inputDrafts.get(key) : saved?.current_value ?? rowCurrentValue(row);
+      const current = String(raw ?? "").trim();
+      row.querySelector("input").value = current;
+      const numeric = channelShowsDelta(channel);
+      const measure = numeric || ["flow","power","return_temp","supply_temp","error_hours"].includes(channel.code);
+      const incomplete = !current ||
+        (measure && !/^[+-]?(?:\d+|\d*[.,]\d+)$/.test(current.replace(/\s/g,""))) ||
+        (channel.code === "current_time" && !/^(?:[01]?\d|2[0-3]):[0-5]\d$/.test(current)) ||
+        (channel.code === "current_date" && !parseDateValue(current));
+      if (incomplete) {
+        if (changed && (current || saved)) job.invalid = true;
+        else if (changed) state.inputDrafts.delete(key);
+        continue;
+      }
+      const previous = saved?.previous_manual ? saved.previous_value :
+        previousValueForAt(meterId,channel.id,date) || saved?.previous_value || "";
+      row.dataset.previous = previous;
+      filled.push(row);
+      if (!changed && saved) continue;
+      const delta = numeric && previous !== "" ? readingDelta(current,previous,channel) : null;
+      const value = {channel_id:channel.id,current_value:current,previous_value:previous,
+        previous_manual:!!saved?.previous_manual,delta_value:delta,
+        report_value:delta == null ? null : delta * num(row.dataset.factor,1)};
+      (changed ? changes : defaults).push({key,raw,value});
+    }
+    if (!changes.length) return [];
+    if (!job.approved) {
+      job.warnings = collectValidationWarnings(filled,false,date).map(msg => dateLabel(date)+" · "+msg);
+      if (job.warnings.length) return [];
+    }
+    return changes.concat(defaults);
+  }
+
+  async function writePendingReadings() {
+    if (writing || !state.historyLoaded || !canEditHome(state.homeCode)) return;
+    const home = state.homeCode;
+    const jobs = [];
+    for (const job of pendingReadings.values()) {
+      if (job.home !== home || job.error || job.invalid || job.warnings?.length) continue;
+      job.items = prepareReading(job);
+      if (job.items.length) jobs.push(job);
+      else if (!job.invalid && !job.warnings?.length) pendingReadings.delete(job.key);
+    }
+    state.inputDirty = state.inputDrafts.size > 0;
+    updateSaveStatus();
+    if (!jobs.length) return;
+    writing = true;
+    try {
+      const headers = jobs.map(j => ({meter_id:j.meterId,reading_date:j.date,
+        report_month:monthCodeFromDate(j.date),source:"manual"}));
+      const {data,error} = await client.from("meter_readings")
+        .upsert(headers,{onConflict:"meter_id,reading_date"}).select("*");
+      if (error) throw error;
+      const values = [];
+      for (const job of jobs) {
+        job.reading = data.find(r => String(r.meter_id) === job.meterId && r.reading_date === job.date);
+        for (const item of job.items) values.push({...item.value,reading_id:job.reading.id});
+      }
+      const result = await client.from("meter_reading_values").upsert(values,{onConflict:"reading_id,channel_id"});
+      if (result.error) throw result.error;
+      for (const job of jobs) {
+        if (pendingReadings.get(job.key) === job && !job.invalid) pendingReadings.delete(job.key);
+      }
+      if (home !== state.homeCode) return;
+      for (const job of jobs) {
+        if (!readingForMeterAt(job.meterId,job.date)) state.readings.push(job.reading);
+        for (const item of job.items) {
+          if (state.inputDrafts.get(item.key) === item.raw) state.inputDrafts.delete(item.key);
+        }
+      }
+      state.readings.sort((a,b)=>b.reading_date.localeCompare(a.reading_date));
+      for (const value of values) {
+        const old = valueForReading(value.reading_id,value.channel_id);
+        if (old) Object.assign(old,value);
+        else state.values.push(value);
+      }
+      savedHome = home;
+      state.inputDirty = state.inputDrafts.size > 0;
+    } catch (error) {
+      console.error(error);
+      for (const job of jobs) job.error = true;
+      show("Не вдалося зберегти показання. Повторіть спробу.","err",7000);
+      return;
+    } finally {
+      writing = false;
+      updateSaveStatus();
+      if ([...pendingReadings.values()].some(j => j.home === state.homeCode && !j.error && !j.invalid && !j.warnings?.length)) {
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(flushReadings,800);
+      }
+    }
+    const app = document.querySelector(".ma-app");
+    if (!app) return;
+    const meter = selectedMeter();
+    if (!meter) return;
+
+    refreshElectricity();
+    app.querySelectorAll(".ma-desktop-act, .ma-mobile-act").forEach(host => {
+      host.innerHTML = renderAct(meter);
+      bindActEvents(host);
+    });
+  }
+
+  document.addEventListener("visibilitychange",()=>{if (document.hidden) flushReadings();});
+  window.addEventListener("beforeunload",event=>{
+    if (![...pendingReadings.values()].some(j => j.home === state.homeCode)) return;
+    event.preventDefault();
+    event.returnValue = "";
+  });
 
   function actSheets() {
     const containers = Array.from(document.querySelectorAll(".ma-mobile-act, .ma-desktop-act"))
@@ -1986,6 +2515,7 @@
       .ma-electric-meter-model-long{font-size:8pt;line-height:1.05}
       .ma-act-continuation{text-align:center;margin-bottom:8px;font-size:14px}
       .ma-act-total-row th,.ma-act-total-row td{font-weight:700}
+      ${electricityActStyles}
       .ma-act-total{margin-top:8px;font-size:18px;font-weight:700}
       .ma-ecp-marker{display:inline-block;color:#fff;background:#fff;font-size:1px;line-height:1}
     </style></head><body>${sheets.map(sheet => `<div class="ma-act-print-page">${sheet.innerHTML}</div>`).join("")}</body></html>`);
@@ -2021,7 +2551,34 @@
     }
   }
 
-  async function downloadMeterPdf(onProgress) {
+  function meterActFilename(extension, meter = selectedMeter(), date = actDateForMeter(meter)) {
+    const home = homeMeta(meter.home_code);
+    const compact = value => String(value ?? "").replace(/[^\p{L}\p{N}]/gu, "");
+    const fallback = String(home.prfoname || homeName(meter.home_code)).replace(/^(ОСББ|ЖБК|ЖК|ТОВ|ОК)\s+/iu, "");
+    const prefix = (compact(home.org3) || compact(fallback) || compact(meter.home_code) || "АКТ").slice(0,3).toUpperCase();
+    const period = String(date).slice(0,7);
+    const account = String(meter.operator_account ?? "").trim().replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0,80) || "без-рахунку";
+    const type = meter.resource_type === "heat" ? "опалення" : "ел_енерг";
+    return [prefix,period,account,type].join("_") + "." + extension;
+  }
+
+  function openElectricityMail() {
+    const meter = selectedMeter();
+    if (!meter || meter.resource_type !== "electricity") return;
+    const date = actDateForMeter(meter);
+    const act = {homeCode:state.homeCode, date, account:meter.operator_account, filename:meterActFilename("pdf",meter,date),
+      rows:electricityActRows(date).map(({meter,current}) => ({name:meter.name,serial:meter.meter_number,current}))};
+    const original = actSheets()[0];
+    window.BankElectricityMail(act, async progress => {
+      if (!state.historyLoaded || !original?.isConnected || original !== actSheets()[0] || state.homeCode !== act.homeCode)
+        throw Error("Дочекайтеся завантаження історії та відкрийте акт повторно.");
+      const blob = await downloadMeterPdf(progress, true);
+      if (!blob?.size) throw Error("Не вдалося отримати PDF відкритого акта.");
+      return blob;
+    }, state.inputDirty);
+  }
+
+  async function downloadMeterPdf(onProgress, returnBlob = false) {
     if (!window.GrCommon || !GrCommon.downloadPdfFromSheets) return show("PDF недоступний", "warn");
     const meter = selectedMeter();
     let sheets = actSheets();
@@ -2034,18 +2591,23 @@
       sheets = Array.from(wrapper.querySelectorAll(".ma-act-sheet"));
     }
     if (!sheets.length) return;
-    await GrCommon.downloadPdfFromSheets(sheets, "meter-act.pdf", onProgress, {
-      isolateSheet: meter?.resource_type === "heat",
-      textMarkers: (pdfSheet, _index, pageSize) => {
+    const filename = meterActFilename("pdf",meter,sheets[0]?.dataset.maHeatDate || actDateForMeter(meter));
+    // Snapshot every page before the first await so navigation cannot change the attachment.
+    if (returnBlob) sheets = sheets.map(sheet => sheet.cloneNode(true));
+    return GrCommon.downloadPdfFromSheets(sheets, filename, onProgress, {
+      returnBlob,
+      isolateSheet: returnBlob || meter?.resource_type === "heat",
+      captureTextMarkers: (pdfSheet, _index, pageSize) => {
+        // keytest_iit centers the stamp on the text. Only signed pages have this anchor.
         const anchor = pdfSheet.querySelector(".ma-ecp-anchor");
+        if (!anchor) return [];
         const sheetRect = pdfSheet.getBoundingClientRect();
-        const anchorRect = anchor ? anchor.getBoundingClientRect() : null;
-        const x = anchorRect ? ((anchorRect.left - sheetRect.left) / sheetRect.width) * pageSize.width : (pageSize.width > pageSize.height ? 32 : 24);
-        const y = anchorRect ? ((anchorRect.top - sheetRect.top) / sheetRect.height) * pageSize.height : (pageSize.width > pageSize.height ? 103 : 146);
+        const line = anchor.parentElement.getBoundingClientRect();
+        if (!sheetRect.width || !sheetRect.height || !line.width) throw Error("Не визначено місце для КЕП");
         return [{
-          text: `ECP ${homeOkpo(meter && meter.home_code)}`,
-          x: x + 52,
-          y: y + 2,
+          text: anchor.textContent,
+          x: ((line.left + line.width / 2 - sheetRect.left) / sheetRect.width) * pageSize.width - 1.2,
+          y: ((line.top + line.height / 2 - sheetRect.top) / sheetRect.height) * pageSize.height,
           size: 1,
           color: [255, 255, 255]
         }];
@@ -2075,23 +2637,7 @@
         cell.style.textAlign = "right";
       });
     });
-    if (includeMarker) {
-      const meter = selectedMeter();
-      const marker = document.createElement("span");
-      marker.className = "ma-ecp-marker";
-      marker.textContent = `ЕЦП ${homeOkpo(meter && meter.home_code)}`;
-      const signCell = clone.querySelector(".ma-act-sign-table td:first-child");
-      if (signCell) {
-        signCell.appendChild(document.createTextNode("\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0\u00a0"));
-        signCell.appendChild(marker);
-      } else {
-        const signer = clone.querySelector(".ma-act-signatures div:first-child");
-        if (signer) {
-          signer.appendChild(document.createElement("br"));
-          signer.appendChild(marker);
-        }
-      }
-    }
+    if (!includeMarker) clone.querySelectorAll(".ma-ecp-marker").forEach(marker => marker.remove());
     return clone.innerHTML;
   }
 
@@ -2195,13 +2741,14 @@
       .ma-word-page{page-break-after:always}
       .ma-word-page:last-child{page-break-after:auto}
       .ma-act-total-row th,.ma-act-total-row td{font-weight:bold}
+      ${electricityActStyles}
       .ma-act-total{margin-top:8px;font-size:14pt;font-weight:bold}
       .ma-ecp-marker{display:inline-block;color:#fff;background:#fff;font-size:1px;line-height:1}
     </style></head><body>${headerHtml}<div class="WordSection1">${bodyHtml}</div></body></html>`;
     const blob = new Blob(["\ufeff", html], { type: "application/msword;charset=utf-8" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = "meter-act.doc";
+    a.download = meterActFilename("doc");
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   }
@@ -2214,14 +2761,14 @@
     const deltaCell = row.querySelector("[data-ma-delta]") || (row.dataset.deltaTarget ? document.getElementById(row.dataset.deltaTarget) : null);
     const reportCell = row.querySelector("[data-ma-report]");
     if (!showDelta || !current || !previous) {
-      if (deltaCell) deltaCell.textContent = "";
+      if (deltaCell) deltaCell.textContent = deltaCell.hasAttribute("data-ma-consumption") ? "—" : "";
       if (reportCell) reportCell.textContent = "";
       return;
     }
     const delta = readingDelta(current, previous, channel);
     if (delta == null) return;
     const report = delta * num(row.dataset.factor, 1);
-    if (deltaCell) deltaCell.textContent = fmt(delta);
+    if (deltaCell) deltaCell.textContent = fmt(deltaCell.hasAttribute("data-ma-consumption") ? report : delta);
     if (reportCell) reportCell.textContent = fmt(report);
   }
 
@@ -2257,14 +2804,14 @@
     recalcReadingRow(row);
   }
 
-  function validationMessageForRow(row) {
+  function validationMessageForRow(row, date = state.readingDate) {
     const current = String(row.querySelector('[name="current_value"]')?.value || "").trim();
     const previous = String(row.dataset.previous || "").trim();
     const channel = channelById(row.dataset.channelId);
     const code = String(channel && channel.code || "").toLowerCase();
     if (code === "current_date" && current) {
-      const diff = signedDaysBetweenDates(state.readingDate, current);
-      if (diff != null && Math.abs(diff) > 31) return `поточна дата ${current} далі ніж на місяць від дати зняття показань ${dateLabel(state.readingDate)}.`;
+      const diff = signedDaysBetweenDates(date, current);
+      if (diff != null && Math.abs(diff) > 31) return `поточна дата ${current} далі ніж на місяць від дати зняття показань ${dateLabel(date)}.`;
     }
     if (isWorkTimeChannel(channel)) return "";
     if (!channelShowsDelta(channel || {})) return "";
@@ -2391,7 +2938,7 @@
     return messages;
   }
 
-  function collectValidationWarnings(rows, visible) {
+  function collectValidationWarnings(rows, visible, date) {
     const rowMessages = new Map();
     const modalMessages = [];
     const add = (row, text) => {
@@ -2402,7 +2949,7 @@
       modalMessages.push(modalWarningText(row, text));
     };
     rows.forEach(row => {
-      add(row, validationMessageForRow(row));
+      add(row, validationMessageForRow(row,date));
       add(row, emptyFieldMessageForRow(row));
     });
     groupedValidationMessages(rows).forEach(item => add(item.row, item.text));
@@ -2436,7 +2983,42 @@
     state.warnTimers.set(input, timer);
   }
 
+  function bindActEvents(container) {
+    container.querySelector("[data-ma-print-act]")?.addEventListener("click", printAct);
+    container.querySelector("[data-ma-pdf-act]")?.addEventListener("click", pdfAct);
+    container.querySelector("[data-ma-word-act]")?.addEventListener("click", wordAct);
+    container.querySelectorAll("[data-ma-mail]").forEach(btn => btn.addEventListener("click", openElectricityMail));
+    container.querySelectorAll("[data-gr-copy-page], [data-gr-share-page]").forEach(btn => btn.addEventListener("click", event => {
+      const wrap = event.currentTarget.closest(".gr-sheet-wrap");
+      const sheet = wrap && wrap.querySelector(".gr-sheet");
+      if (!sheet || !window.GrCommon) return;
+      if (event.currentTarget.hasAttribute("data-gr-copy-page") && GrCommon.copyPageImage) {
+        GrCommon.copyPageImage(sheet, meterActFilename("png"));
+      } else if (GrCommon.sharePageImage) {
+        GrCommon.sharePageImage(sheet, meterActFilename("png"));
+      }
+    }));
+  }
+
+  function selectElectricityInput(container) {
+    const meter = selectedMeter();
+    const before = actDateForMeter(meter);
+    state.electricityInputSelected = true;
+    state.actReadingDate = state.readingDate;
+    if (before !== actDateForMeter(meter)) {
+      container.querySelectorAll(".ma-desktop-act, .ma-mobile-act").forEach(host => {
+        host.innerHTML = renderAct(meter);
+        bindActEvents(host);
+      });
+    }
+    refreshElectricity(true);
+  }
+
   function bindEvents(container) {
+    refreshElectricity();
+    if (!state.loading && !state.historyLoaded && !state.historyLoading && state.meters.length) {
+      container.querySelectorAll(".ma-reading-tools, .ma-mobile-savebar").forEach(bar => bar.prepend(historyRetryButton()));
+    }
     container.querySelectorAll("[data-ma-mobile-view]").forEach(btn => btn.addEventListener("click", () => {
       state.mobileView = btn.dataset.maMobileView || "input";
       render();
@@ -2446,19 +3028,24 @@
       applyDefaultReadingDate();
       state.historyChunksVisible = 1;
       state.actReadingDate = "";
+      state.electricityInputSelected = false;
       render();
     }));
     container.querySelectorAll("[data-ma-reading-date]").forEach(input => input.addEventListener("change", async event => {
       const value = event.target.value || "";
       state.readingDateManual = Boolean(value);
       state.readingDate = value || defaultReadingDate();
+      state.electricityInputSelected = state.selectedMeterId === ELECTRICITY_GROUP_ID;
       state.actReadingDate = "";
       render();
     }));
-    container.querySelectorAll("[data-ma-reading-row] input").forEach(input => input.addEventListener("input", () => {
+    container.querySelectorAll("[data-ma-reading-row] input").forEach(input => input.addEventListener("input", inputEvent => {
       const row = input.closest("[data-ma-reading-row]");
       if (row) {
         rememberInput(row, input.value);
+        if (state.selectedMeterId === ELECTRICITY_GROUP_ID) {
+          selectElectricityInput(container);
+        }
         recalcReadingRow(row);
         const channel = channelById(row.dataset.channelId);
         const code = String(channel && channel.code || "").trim().toLowerCase();
@@ -2468,9 +3055,46 @@
         const warning = row.querySelector("[data-ma-warning]");
         if (warning) warning.hidden = true;
         scheduleReadingWarning(input);
+        if (!inputEvent.isComposing) queueReading(row);
       }
     }));
-    container.querySelectorAll("[data-ma-save-readings]").forEach(btn => btn.addEventListener("click", saveReadings));
+    updateSaveStatus();
+    if (window.BankLavandaReadings && state.homeCode === "41017707" && state.selectedMeterId === ELECTRICITY_GROUP_ID && canEditHome(state.homeCode)) {
+      container.querySelectorAll("[data-ma-autosave]").forEach(save => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "gr-btn";
+        button.textContent = "З Google Таблиць";
+        save.before(button);
+        button.addEventListener("click", () => {
+          if (!state.historyLoaded) return show(state.historyLoading ? "Дочекайтеся завантаження історії показань" : "Повторіть завантаження історії", "warn");
+          const date = state.readingDate;
+          const inputs = () => selectedInputMeters().flatMap(meter => {
+            const channel = readingChannelsFor(meter).find(ch => ch.code === "zone_1");
+            if (!channel) return [];
+            const key = inputDraftKey(meter.id, channel.id, date);
+            const saved = readingForMeterAt(meter.id, date);
+            const current = state.inputDrafts.get(key) ?? currentValueFor(channel.id, saved?.id);
+            return [{key, serial:meter.meter_number, eic:meter.eic_code,
+              apt:String(meter.name || "").match(/^(\d{3})\./)?.[1],
+              previous:previousValueForAt(meter.id, channel.id, date), current,
+              busy:state.inputDrafts.has(key) || !!saved}];
+          });
+          window.BankLavandaReadings(button, date, inputs, values => {
+            if (!button.isConnected || state.readingDate !== date || state.homeCode !== "41017707") return;
+            const vacant = new Set(inputs().filter(i => !i.busy).map(i => i.key));
+            for (const row of values) if (vacant.has(row.key)) state.inputDrafts.set(row.key, row.value);
+            state.inputDirty = state.inputDrafts.size > 0;
+            state.electricityInputSelected = true;
+            state.actReadingDate = date;
+            render();
+            container.querySelectorAll('[data-ma-reading-row][data-ma-mode="desktop"]').forEach(row => {
+              if (state.inputDrafts.has(inputDraftKey(row.dataset.meterId,row.dataset.channelId))) queueReading(row);
+            });
+          });
+        });
+      });
+    }
     container.querySelectorAll("[data-ma-more-history]").forEach(btn => btn.addEventListener("click", () => {
       state.historyChunksVisible += 1;
       render();
@@ -2481,24 +3105,18 @@
       const meterChanged = nextMeterId && String(nextMeterId) !== String(state.selectedMeterId);
       const currentDate = actDateForMeter(selectedMeter());
       const selectedDate = state.actReadingDate || currentDate;
-      if (!meterChanged && nextDate === selectedDate) return;
+      if (state.selectedMeterId === ELECTRICITY_GROUP_ID) {
+        if (row.classList.contains("ma-input-history-row")) {
+          selectElectricityInput(container);
+          return;
+        }
+        state.electricityInputSelected = false;
+      } else if (!meterChanged && nextDate === selectedDate) return;
       if (nextMeterId) selectMeter(nextMeterId);
       state.actReadingDate = nextDate;
       render();
     }));
-    container.querySelector("[data-ma-print-act]")?.addEventListener("click", printAct);
-    container.querySelector("[data-ma-pdf-act]")?.addEventListener("click", pdfAct);
-    container.querySelector("[data-ma-word-act]")?.addEventListener("click", wordAct);
-    container.querySelectorAll("[data-gr-copy-page], [data-gr-share-page]").forEach(btn => btn.addEventListener("click", event => {
-      const wrap = event.currentTarget.closest(".gr-sheet-wrap");
-      const sheet = wrap && wrap.querySelector(".gr-sheet");
-      if (!sheet || !window.GrCommon) return;
-      if (event.currentTarget.hasAttribute("data-gr-copy-page") && GrCommon.copyPageImage) {
-        GrCommon.copyPageImage(sheet, "meter-act.png");
-      } else if (GrCommon.sharePageImage) {
-        GrCommon.sharePageImage(sheet, "meter-act.png");
-      }
-    }));
+    bindActEvents(container);
     container.querySelectorAll("[data-ma-chart-meter]").forEach(input => input.addEventListener("change", () => {
       const id = String(input.dataset.maChartMeter || "");
       if (!id) return;
@@ -2524,14 +3142,25 @@
     });
   }
 
+  let openingHome = 0;
   async function openMeterAdmin(homeCodeParam) {
+    const request = ++openingHome;
     const first = editableHomes()[0];
     const nextHome = String(homeCodeParam || activeHomeCode || (first && first.code) || "");
     if (nextHome !== state.homeCode) {
-      state.inputDrafts.clear();
-      state.inputDirty = false;
+      if (pendingReadings.size && state.historyLoaded) {
+        if (writing) await inFlight;
+        if (request !== openingHome) return;
+        await flushReadings();
+        if (request !== openingHome) return;
+      }
+      state.inputDrafts = [...pendingReadings.values()].find(j => j.home === nextHome)?.drafts || new Map();
+      state.inputDirty = state.inputDrafts.size > 0;
+      savedHome = "";
     }
     state.homeCode = nextHome;
+    state.actReadingDate = "";
+    state.electricityInputSelected = false;
     selectMeter("");
     state.chartMeterDefaultsHome = "";
     document.body.classList.remove("files-mode");

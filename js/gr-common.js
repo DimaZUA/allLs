@@ -1248,6 +1248,7 @@
       addPdfTextMarkers(pdf, capturedMarkers === undefined ? markers : capturedMarkers, pageSize);
       pdf.addImage(img, "JPEG", 0, 0, pageSize.width, pageSize.height);
     }
+    if (options?.returnBlob) return pdf.output("blob");
     pdf.save(fileName || "document.pdf");
   }
 

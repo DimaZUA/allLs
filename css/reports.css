@@ -3549,3 +3549,16 @@ li.folder {
 .gr-history-sheet .gr-history-charge { display: flex; flex-direction: row-reverse; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 2px 8px; }
 .gr-history-sheet .gr-history-charge-details { flex: 1 1 140px; min-width: 0; text-align: left; }
 .gr-history-sheet .gr-history-charge-amount { flex-shrink: 0; font-size: 12px; font-weight: 700; line-height: 1.15; white-space: nowrap; text-align: right; }
+
+.ma-balance { margin:12px 0; }
+.ma-balance-line, .ma-balance [data-ma-rate] { display:flex; align-items:center; flex-wrap:wrap; gap:8px 18px; }
+.ma-balance [data-ma-rate]:not(:empty) { margin-bottom:8px; }
+.ma-balance h3 { margin:14px 0 6px; }
+.ma-balance-scroll { overflow:auto; margin:8px 0; }
+.ma-balance-scroll .ma-table :is(th,td):not(:first-child), .ma-history-table td[data-total] { text-align:right; white-space:nowrap; }
+.ma-balance-scroll .ma-table tbody tr:last-child, .ma-history-table td[data-total] { background:#edf5ff; color:#184878; font-weight:600; }
+.ma-month-list { max-height:440px; overflow:auto; }
+.ma-month-list details { border-top:1px solid #d7dde7; padding:8px 0; }
+.ma-month-list summary { cursor:pointer; line-height:1.5; }
+.ma-balance small { color:#526276; }
+@media print { .ma-balance { display:none; } }
