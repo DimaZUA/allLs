@@ -644,7 +644,7 @@ function debounce(func, delay) {
     }, delay);
   };
 }
-function showMessage(text, type = "inf", duration = 15000) {
+function showMessage(text, type = "inf", duration = 15000, options = {}) {
   let container = document.getElementById("message-container");
 
   // === СОЗДАЁМ КОНТЕЙНЕР ===
@@ -658,7 +658,7 @@ function showMessage(text, type = "inf", duration = 15000) {
     container.style.display = "flex";
     container.style.flexDirection = "column-reverse";
     container.style.gap = "8px";
-    container.style.maxWidth = "360px";
+    container.style.maxWidth = "min(460px, calc(100vw - 40px))";
     container.style.zIndex = "9999";
     container.style.pointerEvents = "none";
 
@@ -673,12 +673,14 @@ function showMessage(text, type = "inf", duration = 15000) {
   msg.textContent = text;
 
   msg.style.position = "relative"; // нужно для крестика
-  msg.style.padding = "10px 28px 10px 14px"; // отступ справа под крестик
+  msg.style.padding = options.large ? "14px 36px 14px 18px" : "10px 28px 10px 14px"; // отступ справа под крестик
   msg.style.borderRadius = "6px";
   msg.style.color = "#fff";
-  msg.style.fontSize = "14px";
+  msg.style.fontSize = options.large ? "19px" : "14px";
+  msg.style.lineHeight = options.large ? "1.4" : "normal";
+  msg.style.whiteSpace = "pre-line";
   msg.style.boxShadow = "0 4px 12px rgba(0,0,0,0.25)";
-  msg.style.maxWidth = "360px";
+  msg.style.maxWidth = "min(460px, calc(100vw - 40px))";
 
   msg.style.opacity = "0";
   msg.style.transform = "translateY(10px)";
@@ -1349,7 +1351,7 @@ async function exportTableToExcel(action = "download") {
         link.download = fileName;
         link.click();
 
-        showMessage(`Файл ${fileName} сохранён в папку Загрузки`);
+        showMessage("Файл скачан. Ищите в загрузках.", "inf", 15000, { large: true });
         return;
     }
 
@@ -1376,7 +1378,7 @@ async function exportTableToExcel(action = "download") {
 
         try {
             await navigator.clipboard.writeText(clipboardData);
-            showMessage("Данные скопированы в буфер обмена!");
+            showMessage("Таблица скопирована\nДалее: Правка — Вставить", "inf", 15000, { large: true });
         } catch (e) {
             showMessage("Не удалось скопировать данные в буфер обмена.","err");
         }
@@ -2296,7 +2298,7 @@ function buildColGroup(widths) {
         navigator.clipboard.write([
           new ClipboardItem({ "image/png": blob })
         ]).then(() => {
-          showMessage("Скриншот таблицы скопирован в буфер обмена");
+          showMessage("Картинка скопирована\nДалее: клик правой кнопкой мыши — Вставить", "inf", 15000, { large: true });
         }).catch(err => {
           console.error("Clipboard error", err);
           fallbackDownload(canvas);
@@ -2563,7 +2565,7 @@ function captureAndCopy() {
     navigator.clipboard.write([
       new ClipboardItem({ "image/png": blobPromise })
     ]).then(() => {
-      showMessage("Скриншот таблицы скопирован в буфер обмена");
+      showMessage("Картинка скопирована\nДалее: клик правой кнопкой мыши — Вставить", "inf", 15000, { large: true });
     }).catch(async err => {
       console.warn(err);
       try {
