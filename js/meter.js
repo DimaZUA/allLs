@@ -1057,7 +1057,8 @@
         archived.delete(old);
         replaced = true;
       }
-      if (!replaced || row.current !== "") rows.push(row);
+      // A new meter may only have its opening reading on the replacement report.
+      if (!replaced || row.current !== "" || row.previous !== "") rows.push(row);
     }
     return rows.concat([...archived]);
   }
@@ -1790,8 +1791,13 @@
       const group = electricityGroup(row.meter);
       const replacement = meters.find(m=>m.eic_code && m.eic_code===row.meter.eic_code);
       const id = replacement?.id ?? row.meter.id;
-      if (!month.ids.has(id)) month.counts[group]++;
-      month.ids.add(id);
+      // The retired device contributes usage, but cannot complete an empty new reading.
+      const awaitingCurrent = draft && replacement && state.readings.some(r =>
+        r.meter_id === replacement.id && r.reading_date === draft.date);
+      if (!awaitingCurrent && !month.ids.has(id)) {
+        month.counts[group]++;
+        month.ids.add(id);
+      }
       const weighted = value => String(value ?? "").trim() ? num(value,NaN)*row.factor : null;
       addElectricity(month,group,weighted(row.previous),weighted(row.current),row.report);
     }
@@ -2189,7 +2195,7 @@
             try {
               const { data, error, status } = await client
                 .from("meter_readings")
-                .select("id,meter_id,reading_date,report_month,meter_reading_values(reading_id,channel_id,previous_value,current_value,delta_value,report_value)")
+                .select("id,meter_id,reading_date,report_month,meter_reading_values(reading_id,channel_id,previous_value,previous_manual,current_value,delta_value,report_value)")
                 .in("meter_id", batch)
                 .order("reading_date", { ascending: false })
                 .order("id", { ascending: true })
