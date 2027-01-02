@@ -672,6 +672,12 @@
 
   function actDateForMeter(meter) {
     if (!meter || !meter.id) return state.readingDate;
+    // The first active meter may not have existed in the selected month.
+    if (electricityScreen && meter.resource_type === "electricity" && state.selectedMeterId === ELECTRICITY_GROUP_ID) {
+      if (state.actReadingDate) return state.actReadingDate;
+      if (state.readingDateManual || electricityScreen.months.get(monthCodeFromDate(state.readingDate))?.date === state.readingDate)
+        return state.readingDate;
+    }
     if (state.actReadingDate && readingForMeterAt(meter.id, state.actReadingDate)) return state.actReadingDate;
     return latestReadingDateForMeter(meter.id) || state.readingDate;
   }
@@ -736,12 +742,139 @@
     </table>`;
   }
 
+  let apartmentQuery = "", apartmentId = "";
+
+  async function openElectricityPeriod(date) {
+    state.readingDateManual=true;
+    state.readingDate=state.actReadingDate=date;
+    state.electricityInputSelected=false;
+    apartmentId="";
+    await loadData();
+  }
+
+  function apartmentTools(meters) {
+    if (meters.length < 6 || state.selectedMeterId !== ELECTRICITY_GROUP_ID) return "";
+    return `<div data-ma-browser>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0">
+        <input type="search" data-ma-find aria-label="Пошук квартири або лічильника"
+          placeholder="Квартира, прізвище або № лічильника" style="width:340px;max-width:100%" value="${escapeHtml(apartmentQuery)}">
+        <span data-ma-count aria-live="polite"></span>
+        <button class="gr-btn" type="button" data-ma-back hidden>← До показань</button>
+      </div>
+      <div data-ma-detail hidden></div>
+    </div>`;
+  }
+
+  function apartmentButton(meter) {
+    if (state.selectedMeterId !== ELECTRICITY_GROUP_ID || !state.largeElectricityList) return "";
+    return `<button type="button" data-ma-apartment="${escapeHtml(meter.id)}"
+      aria-label="Історія: ${escapeHtml(meterLabel(meter))}"
+      style="background:none;border:0;color:#175993;text-decoration:underline;cursor:pointer;padding:5px 8px;font:inherit">Історія</button>`;
+  }
+
+  function apartmentHistory(meter, archived) {
+    const screen = electricityScreen;
+    if (screen && !screen.detail.has(meter.id)) readApartment(meter,screen);
+    const detail = screen?.detail.get(meter.id);
+    if (detail?.error) return "<p>Не вдалося отримати історію. Відкрийте її повторно.</p>";
+    if (screen && !detail?.rows) return "<p>Завантаження історії…</p>";
+    const rows = (detail?.rows || archived).slice();
+    const channels = new Map(readingChannelsFor(meter).map(ch=>[ch.id,ch]));
+    const readings = new Map(state.readings.filter(r=>r.meter_id===meter.id).map(r=>[r.id,r]));
+    if (!screen) for (const v of state.values) {
+      const r = readings.get(v.reading_id), channel = channels.get(v.channel_id);
+      if (!r || !channel) continue;
+      const factor = Number(channel.unit_factor ?? 1)*Number(meter.calculation_factor ?? 1);
+      rows.push({meter,reading_date:r.reading_date,report_month:r.report_month,
+        previous:v.previous_value,current:v.current_value,
+        report:v.report_value ?? (v.delta_value == null ? null : Number(v.delta_value)*factor)});
+    }
+    const months = new Map();
+    for (const r of rows.sort((a,b)=>b.reading_date.localeCompare(a.reading_date))) {
+      const key = Number(r.report_month || monthCodeFromDate(r.reading_date));
+      if (!months.has(key)) months.set(key,[]);
+      months.get(key).push(r);
+    }
+    const cell = x => escapeHtml(String(x ?? "").trim() || "—");
+    const warning = !state.historyLoaded || electricityData?.loading ? "Історія ще неповна." :
+      electricityData?.archiveError ? "Архів замінених лічильників недоступний." : "";
+    return `<div style="margin:12px 0"><strong>${escapeHtml(meterLabel(meter))}</strong>
+      · № ${cell(meter.meter_number)} · Збережені показання ${warning}</div>
+      <div class="ma-history-scroll"><table class="ma-table ma-history-table">
+      <thead><tr><th>Дата</th><th>№ лічильника</th><th>Попередні</th><th>Поточні</th><th>Споживання, кВт·год</th></tr></thead>
+      <tbody>${Array.from(months.values(), group=>{
+        const replaced = new Set(group.map(r=>r.meter.id)).size>1;
+        const total = group.every(r=>r.report!=null) ? fmt(group.reduce((s,r)=>s+Number(r.report),0)) : "—";
+        return group.reverse().map(r=>`<tr><td>${cell(window.BankPresentation?.date(r.reading_date) || dateLabel(r.reading_date).replace(/^0/,""))}</td>
+          <td>${cell(r.meter.meter_number)}</td><td>${cell(r.previous)}</td><td>${cell(r.current)}</td>
+          <td>${r.report==null?"—":fmt(r.report)}</td></tr>`).join("") +
+          (group.length>1 ? `<tr style="background:#eef5ff;font-weight:600"><td colspan="4">${replaced?"Заміна лічильника · ":""}Разом за місяць</td><td>${total}</td></tr>` : "");
+      }).join("") || '<tr><td colspan="5">Немає показань</td></tr>'}</tbody></table></div>`;
+  }
+
+  function updateApartmentBrowser(root) {
+    const panels = root.querySelectorAll("[data-ma-browser]");
+    if (!panels.length) return;
+    const archive = new Map();
+    if (electricityData?.homeCode === state.homeCode) for (const r of electricityScreen ? electricityScreen.inactive.map(meter=>({meter})) : electricityData.archived) {
+      const key = r.meter.eic_code;
+      if (!key) continue;
+      if (!archive.has(key)) archive.set(key,[]);
+      archive.get(key).push(r);
+    }
+    const query = apartmentQuery.trim().toLowerCase();
+    const meters = orderedElectricityMeters();
+    let matches = meters.filter(m=>{
+      if (!query) return true;
+      const label = meterLabel(m);
+      if (/^\d{1,3}$/.test(query)) return Number(label.match(/^\s*(\d+)/)?.[1])===Number(query);
+      const old = archive.get(m.eic_code) || [];
+      const text = [label,m.meter_number,m.eic_code,...old.map(r=>r.meter.meter_number)].join(" ");
+      return text.toLowerCase().includes(query) || !!window.BankSearch?.test(text,query);
+    });
+    if (/^\d{1,3}$/.test(query)) {
+      const flats = matches.filter(m=>m.role==="resident" && !m.is_non_apartment);
+      if (flats.length) matches=flats;
+    }
+    const ids = new Set(matches.map(m=>String(m.id)));
+    const selected = matches.find(m=>String(m.id)===apartmentId);
+    for (const panel of panels) {
+      const box = panel.parentElement;
+      panel.dataset.firstMatch = matches[0]?.id || "";
+      const input = panel.querySelector("[data-ma-find]");
+      if (input.value!==apartmentQuery) input.value=apartmentQuery;
+      panel.querySelector("[data-ma-count]").textContent = matches.length ? matches.length+" з "+meters.length : "Нічого не знайдено";
+      panel.querySelector("[data-ma-back]").style.display = selected ? "inline-flex" : "none";
+      panel.querySelector("[data-ma-back]").hidden = !selected;
+      const mobileDate = box.querySelector(".ma-mobile-date");
+      if (mobileDate) mobileDate.style.display = selected ? "none" : "";
+      const detail = panel.querySelector("[data-ma-detail]");
+      detail.hidden = !selected;
+      detail.innerHTML = selected ? apartmentHistory(selected,archive.get(selected.eic_code)||[]) : "";
+      const grid = box.querySelector(":scope > .ma-history-scroll");
+      if (grid) grid.style.display = selected ? "none" : "";
+      let first = null;
+      for (const btn of box.querySelectorAll("[data-ma-apartment]")) {
+        const row = btn.closest("tr,article");
+        const visible = ids.has(btn.dataset.maApartment);
+        row.style.display = visible && !(selected && !grid) ? "" : "none";
+        if (visible && !first && row.matches(".ma-input-history-row")) first=row;
+      }
+      const date = grid?.querySelector("[data-ma-reading-date]")?.closest("td");
+      if (first && date) {
+        if (date.parentElement!==first) first.prepend(date);
+        date.rowSpan=matches.length;
+      }
+      if (grid && !selected && input===document.activeElement) grid.scrollTop=0;
+    }
+  }
+
   function renderMeterRowsReadingsTable(meters) {
     const selected = selectedMeter();
     const selectedDate = selected ? actDateForMeter(selected) : "";
     const electric = meters.every(m => m.resource_type === "electricity");
     const maxChannels = Math.max(1, ...meters.map(meter => readingChannelsFor(meter).length));
-    const allDates = allHistoryDatesForMeters(meters);
+    const allDates = electric ? [] : allHistoryDatesForMeters(meters);
     const dates = visibleHistoryDates(meters, allDates);
     const columnShowDelta = Array.from({ length: maxChannels }, (_, index) => meters.some(meter => {
       const channel = readingChannelsFor(meter)[index];
@@ -787,17 +920,17 @@
       <tbody>
         ${meters.map((meter, meterIndex) => `<tr class="ma-input-history-row ${String(meter.id) === String(selected && selected.id) && selectedDate === state.readingDate ? "is-selected" : ""}" data-ma-act-date="${escapeHtml(state.readingDate)}">
           ${meterIndex === 0 ? `<td rowspan="${meters.length}"><input type="date" data-ma-reading-date value="${escapeHtml(state.readingDate)}"></td>` : ""}
-          <td><strong>${escapeHtml(meterLabel(meter))}</strong></td>
+          <td><strong>${escapeHtml(meterLabel(meter))}</strong>${apartmentButton(meter)}</td>
           ${renderCells(meter, state.readingDate, meterIndex * maxChannels)}
         </tr>`).join("")}
         ${dates.flatMap(date => meters.map(meter => {
           const rowSelected = String(meter.id) === String(selected && selected.id) && date === selectedDate;
           return `<tr class="ma-history-row ${rowSelected ? "is-selected" : ""}" data-ma-act-date="${escapeHtml(date)}">
             <td>${escapeHtml(dateLabel(date))}</td>
-            <td><strong>${escapeHtml(meterLabel(meter))}</strong></td>
+            <td><strong>${escapeHtml(meterLabel(meter))}</strong>${apartmentButton(meter)}</td>
             ${renderCells(meter, date, null)}
           </tr>`;
-        })).join("") || `<tr><td colspan="${tableColspan}" class="ma-empty-cell">Історії ще немає.</td></tr>`}
+        })).join("") || (electric ? "" : `<tr><td colspan="${tableColspan}" class="ma-empty-cell">Історії ще немає.</td></tr>`)}
         ${allDates.length > dates.length ? `<tr class="ma-history-more-row"><td colspan="${tableColspan}"><button type="button" class="gr-btn" data-ma-more-history>${moreHistoryLabel(meters)}</button></td></tr>` : ""}
       </tbody>
     </table>`;
@@ -806,12 +939,13 @@
   function renderMobileInput(meters) {
     let index = 0;
     return `<section class="ma-mobile-section ma-mobile-input">
+      ${apartmentTools(meters)}
       <label class="ma-mobile-date">Дата<input type="date" data-ma-reading-date value="${escapeHtml(state.readingDate)}"></label>
       ${meters.map(meter => {
         const channels = readingChannelsFor(meter);
         return `<article class="ma-mobile-card">
           <div class="ma-mobile-meter-title">
-            <strong>${escapeHtml(meterLabel(meter))}</strong>
+            <strong>${escapeHtml(meterLabel(meter))}</strong>${apartmentButton(meter)}
           </div>
           ${channels.map((channel, channelIndex) => {
             const itemIndex = index++;
@@ -837,6 +971,7 @@
   function renderMobileHistory(meters) {
     const electricityWide = state.selectedMeterId === ELECTRICITY_GROUP_ID && meters.length < 6;
     return `<section class="ma-mobile-section ma-mobile-history">
+      ${apartmentTools(meters)}
       <div class="ma-history-scroll">
         ${meters.length ? (electricityWide ? renderWideReadingsTable(meters) : renderMeterRowsReadingsTable(meters)) : `<div class="ma-empty">Історії ще немає.</div>`}
       </div>
@@ -1066,7 +1201,16 @@
   const electricityActStyles = `
     .ma-act-electric h2 { font-size:18px; font-weight:400; color:#35495c; }
     .ma-act-electric h3 { font-size:19px; font-weight:700; }
+    .ma-act-electric .ma-act-electric-top { margin:0 0 5px; table-layout:fixed; }
+    .ma-act-electric .ma-act-electric-top td { width:27%; vertical-align:middle; overflow-wrap:anywhere; }
+    .ma-act-electric .ma-act-electric-top td.ma-electric-title { width:46%; text-align:center; }
+    .ma-act-electric .ma-electric-title h2 { margin:0; line-height:1.2; }
     .ma-act-electric-top strong { font-size:18px; }
+    .ma-act-electric-top .ma-requisite-label { color:#667085; }
+    .ma-electric-table .ma-last-reading, .ma-electric-table .ma-act-total-row,
+    .ma-electric-table:has(.ma-act-total-row) { page-break-after:avoid; break-after:avoid; }
+    .ma-act-electric .ma-act-sign-table { page-break-before:avoid; break-before:avoid; page-break-inside:avoid; break-inside:avoid; }
+    .ma-act-electric h3 .ma-electric-address { font-size:14px; font-weight:400; color:#425264; }
     .ma-act-electric .ma-act-continuation strong { font-weight:400; }
     .ma-electric-table .ma-act-total-row td:first-child { font-weight:400; }
     .ma-electric-table td strong { font-size:15px; color:#142c40; }
@@ -1081,11 +1225,26 @@
       background:#f8fafc; border-top:1px solid #93a4b3; border-bottom-color:#93a4b3;
       font-size:12px; line-height:1.25; color:#35495c; font-weight:400;
     }
-    .ma-electric-table .ma-electric-object-row td {
-      background:white; color:#43576a; font-weight:400; font-size:13px; text-align:left;
-    }
     .ma-electric-table .ma-act-total-row td { background:#f8fafc; color:#193c59; }
     .ma-electric-table .ma-act-total-row td:first-child { text-align:right; padding-right:12px; }
+    table.ma-electric-compact { margin-top:10px; font-size:13px; line-height:1.08; }
+    .ma-electric-compact .ma-el-col-no { width:32px; }
+    .ma-electric-compact .ma-el-col-date { width:78px; }
+    .ma-electric-compact .ma-el-col-name { width:252px; }
+    .ma-electric-compact .ma-el-col-eic { width:135px; }
+    .ma-electric-compact .ma-el-col-meter { width:192px; }
+    .ma-electric-compact .ma-el-col-type { width:66px; }
+    .ma-electric-compact .ma-el-col-value { width:70px; }
+    .ma-electric-compact .ma-el-col-factor { width:55px; }
+    .ma-electric-compact .ma-el-col-consumption { width:86px; }
+    table.ma-electric-compact thead th { padding:4px 2px; font-size:11px; line-height:1.15; }
+    table.ma-electric-compact tbody td { padding:2px 3px; overflow-wrap:anywhere; }
+    table.ma-electric-compact td:nth-child(3),
+    table.ma-electric-compact td:nth-child(4),
+    table.ma-electric-compact td:nth-child(5) { font-size:12px; }
+    table.ma-electric-compact td strong { font-size:13px; }
+    .ma-electric-compact .ma-meter-model { font-size:11px; color:#455769; margin-right:5px; }
+    .ma-electric-compact .ma-serial { white-space:nowrap; }
   `;
 
   function renderElectricityAct(meter) {
@@ -1101,9 +1260,14 @@
     }
     const actDate = actDateForMeter(meter);
     const rows = electricityActRows(actDate);
+    const compact = rows.length > 10;
     const home = homeName(meter.home_code);
+    const address = valueByKey(homeMeta(meter.home_code), ["adr", "address"]);
     const chair = homeChair(meter.home_code);
-    const total = rows.reduce((sum, row) => sum + (electricitySignedReport(row) || 0), 0);
+    const hasMain = rows.some(row => electricityGroup(row.meter) === "main");
+    // Lighting downstream of a building input is already included in its reading.
+    const included = row => hasMain && electricityGroup(row.meter) === "other";
+    const total = rows.reduce((sum, row) => included(row) ? sum : sum + (electricitySignedReport(row) || 0), 0);
     const objectNames = Array.from(new Set(rows.map(row => String(row.meter.object_name || "").trim()).filter(Boolean)));
     const commonObjectName = objectNames.length === 1 ? objectNames[0] : "";
     const renderPage = (pageRows, pageIndex, offset, options) => {
@@ -1112,15 +1276,15 @@
         <div class="ma-act ma-act-electric">
           ${pageIndex === 0 ? `
           <table class="ma-act-plain-table ma-act-electric-top"><tbody><tr>
-            <td>Код ЄДРПОУ: ${escapeHtml(homeOkpo(meter.home_code))}</td>
-            <td>Особовий рахунок: <strong>${escapeHtml(meter.operator_account || "")}</strong></td>
+            <td><span class="ma-requisite-label">Код ЄДРПОУ:</span> ${escapeHtml(homeOkpo(meter.home_code))}</td>
+            <td class="ma-electric-title"><h2>Звіт про покази засобів обліку електричної енергії</h2></td>
+            <td><span class="ma-requisite-label">Особовий рахунок:</span> <strong>${escapeHtml(meter.operator_account || "")}</strong></td>
           </tr></tbody></table>
-          <h2>Звіт про покази засобів обліку електричної енергії</h2>
-          <h3>${escapeHtml(home)}</h3>
+          <h3>${escapeHtml(home)}${address ? ` <span class="ma-electric-address">(${escapeHtml(address)})</span>` : ""}</h3>
           <div class="ma-act-subtitle">відповідно до договору про надання послуг з розподілу електричної енергії № ${escapeHtml(meter.contract_number || "")} від ${escapeHtml(dateLabel(meter.contract_date || ""))}</div>
           <div class="ma-act-subtitle">за ${escapeHtml(monthYearLabel(actDate))}</div>
-          ` : `<div class="ma-act-continuation"><strong>Звіт про покази засобів обліку електричної енергії</strong><br>${escapeHtml(home)} · ${escapeHtml(monthYearLabel(actDate))} · продовження</div>`}
-          <table class="ma-act-table ma-electric-table">
+          ` : `<div class="ma-act-continuation" style="display:grid;grid-template-columns:1fr auto 1fr;align-items:start"><span style="grid-column:2"><strong>Звіт про покази засобів обліку електричної енергії</strong> · ${escapeHtml(home)} · ${escapeHtml(monthYearLabel(actDate))}</span><span class="ma-page-number" style="justify-self:end;white-space:nowrap;color:#586573">Сторінка ${pageIndex + 1} із ${opts.totalPages}</span></div>`}
+          <table class="ma-act-table ma-electric-table${compact ? " ma-electric-compact" : ""}">
             <colgroup>
               <col class="ma-el-col-no">
               <col class="ma-el-col-date">
@@ -1148,24 +1312,23 @@
               </tr>
             </thead>
             <tbody>
-              ${commonObjectName ? `<tr class="ma-electric-object-row"><td colspan="10">${escapeHtml(commonObjectName)}</td></tr>` : ""}
               ${pageRows.map((row, rowIndex) => {
                 const model = String(row.meter.meter_type || "");
                 const modelClass = model.length > 16 ? "ma-electric-meter-model-long" : "";
                 const connectionLabel = commonObjectName
                   ? (row.meter.connection_name || row.meter.name || "")
                   : ([row.meter.connection_name, row.meter.object_name].filter(Boolean).join("; ") || row.meter.name || "");
-                return `<tr>
+                return `<tr${opts.isLast && rowIndex === pageRows.length - 1 ? ' class="ma-last-reading"' : ''}>
                   <td>${offset + rowIndex + 1}</td>
                   <td>${escapeHtml(dateLabel(row.reading_date || actDate))}</td>
                   <td>${escapeHtml(connectionLabel)}</td>
                   <td>${escapeHtml(row.meter.eic_code || "")}</td>
-                  <td><span class="${modelClass}">${escapeHtml(model)}</span>${model && row.meter.meter_number ? "<br>" : ""}${escapeHtml(row.meter.meter_number || "")}</td>
+                  <td><span class="${compact ? "ma-meter-model" : modelClass}">${escapeHtml(model)}</span>${model && row.meter.meter_number ? (compact ? " " : "<br>") : ""}<span class="ma-serial">${escapeHtml(row.meter.meter_number || "")}</span></td>
                   <td>${escapeHtml(row.meter.measurement_type || "")}</td>
                   <td><strong>${escapeHtml(row.current)}</strong></td>
                   <td>${escapeHtml(row.previous)}</td>
                   <td>${escapeHtml(fmt(row.factor))}</td>
-                  <td><strong>${escapeHtml(row.report == null ? "" : fmt(electricitySignedReport(row)))}</strong></td>
+                  <td>${included(row) && row.report != null ? "<small>у т. ч. </small>" : ""}<strong>${escapeHtml(row.report == null ? "" : fmt(electricitySignedReport(row)))}</strong></td>
                 </tr>`;
               }).join("")}
               ${opts.isLast ? `<tr class="ma-act-total-row"><td colspan="9">Разом:</td><td><strong>${escapeHtml(fmt(total))}</strong></td></tr>` : ""}
@@ -1193,10 +1356,8 @@
   }
 
   function electricityMeterSign(meter) {
-    const relation = state.relations.find(row => String(row.child_meter_id) === String(meter && meter.id));
-    const relationSign = Number(meter?.sign ?? relation?.sign);
-    if (relationSign === -1 || relationSign === 1) return relationSign;
-    return String(meter && meter.role || "").toLowerCase() === "resident" ? -1 : 1;
+    const group = electricityGroup(meter);
+    return group === "flats" || group === "deduct" ? -1 : 1;
   }
 
   function electricitySignedReport(row) {
@@ -1634,6 +1795,9 @@
   }
 
   function renderMeterChart() {
+    if (electricityScreen && state.selectedMeterId===ELECTRICITY_GROUP_ID && !electricityScreen.chartLoaded) {
+      return '<button type="button" class="gr-btn" data-ma-load-chart>Показати графік споживання</button>';
+    }
     const meters = chartMeters();
     const numberChannels = chartChannelOptions(meters);
     if (!meters.length || !numberChannels.length) return `<div class="ma-panel ma-chart-panel no-print"><h3>Графік</h3><div class="ma-empty">Немає числових каналів для графіка.</div></div>`;
@@ -1658,12 +1822,97 @@
 
   let electricityData = null;
 
+  let electricityScreen = null;
+
+  function storedMonths(rows) {
+    const months = new Map();
+    for (const row of rows) {
+      const m = electricityMonth(row.reading_date);
+      m.pointCount = 0;
+      for (const [group, bucket] of Object.entries(row.groups)) {
+        m[group] = bucket.values;
+        m.counts[group] = bucket.n;
+        m.pointCount += bucket.n;
+        m.missing += bucket.missing;
+        m.hasData ||= bucket.values[2] != null;
+      }
+      m.hasMain = !!m.counts.main;
+      m.hasDeduct = !!m.counts.deduct;
+      months.set(row.report_month,m);
+    }
+    return months;
+  }
+
+  async function loadElectricityScreen(generation) {
+    const home = state.homeCode, date = state.readingDate;
+    const otherIds = state.meters.filter(m=>m.resource_type!=="electricity").map(m=>m.id);
+    const [response,channels,relations,other] = await Promise.all([
+      client.rpc("electricity_screen",{p_home:home,p_date:date}),
+      loadMeterChannelsInBatches(otherIds),loadMeterRelationsInBatches(otherIds),
+      loadMeterReadingsInBatches(otherIds,generation)
+    ]);
+    if (generation!==state.loadGeneration) return;
+    if (response.error) throw response.error;
+    const data = response.data;
+    const active = new Set(state.meters.map(m=>m.id));
+    state.channels = channels.concat(data.channels);
+    state.relations = relations.concat(data.relations);
+    applyReadingsData(other.concat(data.readings.filter(r=>active.has(r.meter_id))));
+    const inactive = electricityData.hasArchive;
+    const archived = archiveRows(inactive,data.channels,data.relations,data.readings);
+    electricityData.archived = archived;
+    electricityScreen = {home,archived,inactive,months:storedMonths(data.totals),detail:new Map()};
+    state.historyLoaded = true;
+    if (pendingReadings.size) flushReadings();
+  }
+
+  async function readApartment(meter,screen) {
+    const entry = {};
+    screen.detail.set(meter.id,entry);
+    const devices = [meter,...screen.inactive.filter(m=>meter.eic_code && m.eic_code===meter.eic_code)];
+    try {
+      const readings = await loadMeterReadingsInBatches(devices.map(m=>m.id));
+      if (screen!==electricityScreen || screen.detail.get(meter.id)!==entry) return;
+      entry.rows = archiveRows(devices,state.channels,state.relations,readings);
+    } catch (error) {
+      console.error(error);
+      entry.error = true;
+    }
+    if (screen===electricityScreen && apartmentId===String(meter.id)) updateApartmentBrowser(document);
+  }
+
+  async function reloadTotals(screen) {
+    screen.refreshing=true;
+    const token = screen.token = {};
+    try {
+      const {data,error} = await client.from("electricity_month_totals")
+        .select("reading_date,report_month,groups").eq("home_code",screen.home);
+      if (screen!==electricityScreen || screen.token!==token) return;
+      if (error) throw error;
+      screen.months=storedMonths(data);
+      screen.refreshing=false;
+      screen.failed=false;
+      refreshElectricity();
+    } catch (error) {
+      if (screen!==electricityScreen || screen.token!==token) return;
+      screen.refreshing=false;
+      screen.failed=true;
+      console.error(error);
+      show("Показання збережено. Не вдалося оновити підсумки.", "err",7000);
+      refreshElectricity();
+    }
+  }
+
   async function archiveReadings(meters) {
     if (!meters.length) return [];
     const ids = meters.map(m => m.id);
     const [channels,relations,readings] = await Promise.all([
       loadMeterChannelsInBatches(ids),loadMeterRelationsInBatches(ids),loadMeterReadingsInBatches(ids)
     ]);
+    return archiveRows(meters,channels,relations,readings);
+  }
+
+  function archiveRows(meters,channels,relations,readings) {
     const devices = new Map(meters.map(m => [m.id,{...m,sign:relations.find(r=>r.child_meter_id===m.id)?.sign}]));
     const byChannel = new Map(channels.filter(c=>c.is_reading!==false && channelShowsDelta(c)).map(c=>[c.id,c]));
     const rows = [];
@@ -1687,9 +1936,9 @@
     try {
       const [mapping, archive] = await Promise.all([
         client.from("electricity_profiles").select("profile").eq("home_code", homeCode),
-        archiveReadings(archived).then(data=>({data}),error=>({error}))
+        state.largeElectricityList ? {data:electricityScreen?.archived || []} : archiveReadings(archived).then(data=>({data}),error=>({error}))
       ]);
-      data.archived = archive.data || [];
+      data.archived = electricityScreen?.archived || archive.data || [];
       data.archiveError = !!archive.error;
       if (archive.error) console.error(archive.error);
       if (mapping.error) throw mapping.error;
@@ -1704,6 +1953,7 @@
     } finally {
       data.loading = false;
       if (data === electricityData && homeCode === state.homeCode) {
+        updateApartmentBrowser(document);
         refreshElectricity();
         const selected = selectedMeter();
         if (archived.length && selected?.resource_type === "electricity") {
@@ -1752,7 +2002,7 @@
     const loss = month.hasMain && month.counts.other >= expected.other ? subtract(base,other) : [null,null,null];
     const payable = month.hasMain ? base : subtract(subtract(other,flats),deduct);
     const price = electricityData.tariffs.find(t => t.date <= month.date)?.tariff;
-    const partial = month.missing || electricityData.archiveError || !state.historyLoaded ||
+    const partial = month.missing || electricityScreen?.failed || electricityData.archiveError || !state.historyLoaded ||
       Object.keys(expected).some(group => !(group === "other" && month.hasMain) && month.counts[group] < expected[group]);
     return {price, loss, payable, partial, valid:month.hasData && !partial};
   }
@@ -1856,7 +2106,9 @@
     }
     const app = root.closest(".ma-app");
     const complex = meters.length > 5 || meters.some(m => electricityMeterSign(m) < 0 || electricityGroup(m) === "main" && meters.length > 1);
-    const input = electricityInput(app,meters);
+    const savedMonth = electricityScreen?.months.get(monthCodeFromDate(state.readingDate));
+    const input = savedMonth?.date===state.readingDate && !state.inputDirty && !inputOnly &&
+      !electricityScreen.failed && !electricityScreen.refreshing ? savedMonth : electricityInput(app,meters);
     const rate = data.tariffs.find(t => t.date <= state.readingDate);
     const expected = {main:0, flats:0, other:0, deduct:0};
     for (const m of meters) expected[electricityGroup(m)]++;
@@ -1866,7 +2118,7 @@
       const r = result(m);
       const rateLabel = r.price == null ? "тариф не задано" : fmt(r.price)+" грн/кВт·год";
       const total = r.valid ? fmt(r.payable[2])+" кВт·год · "+electricityMoney(r.payable[2],r.price)+" грн" :
-        !state.historyLoaded ? "Очікуємо повну історію" : "Неповні дані ("+m.ids.size+" з "+meters.length+")";
+        !state.historyLoaded ? "Очікуємо повну історію" : "Неповні дані ("+(m.pointCount ?? m.ids.size)+" з "+meters.length+")";
       const notice = r.valid && m.hasMain && r.loss[2] == null ? " · бракує неквартирних показань для втрат" : "";
       if (summary) {
         const mutedRate = '<span style="color:#667085">'+rateLabel+'</span>';
@@ -1897,8 +2149,11 @@
         row.classList.contains("ma-history-row") && row.dataset.maActDate === selectedDate;
       row.classList.toggle("is-selected",selected);
     });
-    const months = inputOnly ? null : electricityHistory(meters);
-    const month = useInput ? input : months.get(monthCodeFromDate(selectedDate)) || electricityMonth(selectedDate);
+    const history = root.querySelector("[data-ma-months]");
+    const selected = monthCodeFromDate(selectedDate);
+    const rebuild = !inputOnly || (complex && history.dataset.selected !== String(selected));
+    const months = rebuild ? electricityScreen?.months || electricityHistory(meters) : null;
+    const month = useInput ? input : months.get(selected) || electricityMonth(selectedDate);
     const balance = result(month);
     live.innerHTML = '<div class="ma-balance-line"><span>'+caption(month,true)+'</span></div>'+
       (complex && month.hasData ? electricityDetails(month,balance) : "");
@@ -1915,7 +2170,7 @@
         canPay:canEditHome(state.homeCode),contract:meter.contract_number,
         contractDate:meter.contract_date,account:meter.operator_account});
     }
-    if (inputOnly) return;
+    if (!rebuild) return;
     app.querySelectorAll(".ma-history-table-wide").forEach(table => {
       if (!table.querySelector("[data-total-head]")) {
         table.tHead.rows[0].insertAdjacentHTML("beforeend",'<th data-total-head rowspan="2">Разом, кВт·год</th><th rowspan="2">Сума, грн</th>');
@@ -1923,13 +2178,17 @@
       }
       table.querySelectorAll(".ma-history-row").forEach(tr => cells(tr,months.get(monthCodeFromDate(tr.dataset.maActDate))));
     });
-    const history = root.querySelector("[data-ma-months]");
     if (complex) {
-      const sorted = [...months.values()].sort((a,b) => b.date.localeCompare(a.date));
-      const selected = monthCodeFromDate(state.actReadingDate || sorted[0]?.date);
+      history.dataset.selected = String(selected);
+      const sorted = [...months.values()].filter(m => monthCodeFromDate(m.date) !== selected)
+        .sort((a,b) => b.date.localeCompare(a.date));
+      history.hidden = !sorted.length && !electricityScreen?.failed;
       history.innerHTML = '<h3>Розрахунок за місяцями</h3><div class="ma-month-list">'+sorted.map(m =>
-        '<details '+(selected === monthCodeFromDate(m.date) ? "open" : "")+'><summary>'+dateText(m.date)+' · '+caption(m)+'</summary>'+
+        '<details><summary>'+dateText(m.date)+' · '+caption(m)+'</summary>'+
+        (electricityScreen ? '<button type="button" class="gr-btn" data-ma-period="'+m.date+'">Показання та акт</button>' : '')+
         electricityDetails(m,result(m))+'</details>').join("")+'</div>';
+      if (electricityScreen?.failed) history.textContent="Підсумки недоступні. Оновіть сторінку.";
+      history.querySelectorAll("[data-ma-period]").forEach(btn=>btn.onclick=()=>openElectricityPeriod(btn.dataset.maPeriod));
     }
     const tools = root.querySelector("[data-ma-rate]");
     tools.textContent = data.archiveError ? "Архів недоступний. Підсумки неповні. " : "";
@@ -1957,6 +2216,7 @@
           ${saveIndicator()}
         </div>
       </div>
+      ${apartmentTools(meters)}
       <div class="ma-history-scroll">
         ${meters.length ? (electricityWide ? renderWideReadingsTable(meters) : renderMeterRowsReadingsTable(meters)) : `<div class="ma-empty">Немає активних каналів показань.</div>`}
       </div>
@@ -1965,6 +2225,7 @@
 
   function renderApp() {
     const selected = selectedMeter();
+    state.largeElectricityList = activeMeters("electricity").length >= 6;
     return `<div class="gr-app ma-app">
       <div class="ma-toolbar">
         <h2>Прилади обліку</h2>
@@ -1988,8 +2249,11 @@
     const container = ensureRenderContainer();
     if (!container) return;
     try {
+      const focused = document.activeElement;
+      const searchIndex = Array.from(container.querySelectorAll("[data-ma-find]")).indexOf(focused);
       container.innerHTML = renderApp();
       bindEvents(container);
+      if (searchIndex>=0) container.querySelectorAll("[data-ma-find]")[searchIndex]?.focus({preventScroll:true});
     } catch (err) {
       console.error(err);
       state.loading = false;
@@ -1999,6 +2263,7 @@
 
   async function loadData() {
     if (!state.homeCode) return;
+    electricityScreen = null;
     const generation = ++state.loadGeneration;
     state.loading = true;
     state.historyLoading = false;
@@ -2028,6 +2293,7 @@
       state.meters = managed.filter(meter => meter.is_active !== false);
       applyChartMeterDefaults();
       const hasElectricity = state.meters.some(meter => meter.is_active !== false && meter.resource_type === "electricity");
+      state.largeElectricityList = activeMeters("electricity").length >= 6;
       if (hasElectricity) loadElectricityData(state.homeCode, managed.filter(m => m.resource_type === "electricity" && m.is_active === false));
       const selectedExists = state.selectedMeterId === ELECTRICITY_GROUP_ID
         ? hasElectricity
@@ -2037,11 +2303,16 @@
         selectMeter(hasElectricity ? ELECTRICITY_GROUP_ID : (firstHeat ? firstHeat.id : (state.meters[0] ? state.meters[0].id : "")));
       }
       applyDefaultReadingDate();
+      if (state.largeElectricityList) {
+        await loadElectricityScreen(generation);
+        return;
+      }
       await loadChildren({ recentOnly: true });
       if (generation !== state.loadGeneration) return;
       state.historyLoading = true;
       loadHistoryAfterRender = true;
     } catch (err) {
+      if (generation!==state.loadGeneration) return;
       console.error(err);
       state.meters = [];
       state.channels = [];
@@ -2050,6 +2321,7 @@
       state.values = [];
       show("Не вдалося завантажити прилади обліку", "err", 7000);
     } finally {
+      if (generation!==state.loadGeneration) return;
       state.loading = false;
       render();
       if (loadHistoryAfterRender) {
@@ -2167,6 +2439,7 @@
     button.textContent = "Повторити завантаження історії";
     button.onclick = async () => {
       if (state.historyLoading) return;
+      if (state.largeElectricityList) return loadData();
       state.historyLoading = true;
       button.disabled = true;
       try {
@@ -2423,6 +2696,11 @@
         if (old) Object.assign(old,value);
         else state.values.push(value);
       }
+      if (electricityScreen && !state.loading) {
+        for (const job of jobs) electricityScreen.detail.delete(job.meterId);
+        updateApartmentBrowser(document);
+        reloadTotals(electricityScreen);
+      }
       savedHome = home;
       state.inputDirty = state.inputDrafts.size > 0;
     } catch (error) {
@@ -2517,7 +2795,6 @@
       .ma-electric-table .ma-el-col-consumption{width:94px}
       .ma-electric-table th{font-size:13px;line-height:1.08;overflow-wrap:anywhere}
       .ma-electric-table .ma-el-factor-head{font-size:11px;line-height:1.02}
-      .ma-electric-object-row td{font-weight:700;text-align:left!important;background:#f6f7f9}
       .ma-electric-meter-model-long{font-size:8pt;line-height:1.05}
       .ma-act-continuation{text-align:center;margin-bottom:8px;font-size:14px}
       .ma-act-total-row th,.ma-act-total-row td{font-weight:700}
@@ -2643,6 +2920,13 @@
         cell.style.textAlign = "right";
       });
     });
+    // Word repaginates the combined table. Keep both rows with the following paragraph.
+    clone.querySelectorAll(".ma-electric-table .ma-last-reading td, .ma-electric-table .ma-act-total-row td").forEach(cell => {
+      const paragraph = document.createElement("p");
+      paragraph.setAttribute("style","margin:0;page-break-after:avoid;mso-pagination:widow-orphan lines-together");
+      paragraph.append(...cell.childNodes);
+      cell.append(paragraph);
+    });
     if (!includeMarker) clone.querySelectorAll(".ma-ecp-marker").forEach(marker => marker.remove());
     return clone.innerHTML;
   }
@@ -2658,7 +2942,6 @@
       const sourceBody = sheet.querySelector(".ma-electric-table tbody");
       if (!sourceBody) return;
       Array.from(sourceBody.children).forEach(row => {
-        if (row.classList.contains("ma-electric-object-row")) return;
         if (row.classList.contains("ma-act-total-row")) {
           totalRow = row.cloneNode(true);
           return;
@@ -2679,7 +2962,7 @@
     if (sheets.length < 2) return "";
     const continuation = sheets[1].querySelector(".ma-act-continuation");
     if (!continuation) return "";
-    return `<div class="ma-word-header" style="mso-element:header" id="h1">${continuation.innerHTML}</div>
+    return `<div class="ma-word-header" style="mso-element:header" id="h1"><span style="float:right;white-space:nowrap">Сторінка <span style="mso-field-code:PAGE"></span> із <span style="mso-field-code:NUMPAGES"></span></span>${continuation.firstElementChild.innerHTML}</div>
       <div class="ma-word-first-header" style="mso-element:header" id="fh1"><p>&nbsp;</p></div>`;
   }
 
@@ -2739,7 +3022,6 @@
       .ma-electric-table th{font-size:10pt;line-height:1.08}
       .ma-electric-table .ma-el-factor-head{font-size:8.5pt;line-height:1.02}
       .ma-electric-table th:nth-child(3),.ma-electric-table td:nth-child(3){text-align:left;overflow-wrap:anywhere;word-break:break-word}
-      .ma-electric-object-row td{font-weight:bold;text-align:left!important;background:#f6f7f9}
       .ma-electric-meter-model-long{font-size:8pt;line-height:1.05}
       .ma-act-continuation{text-align:center;margin-bottom:6pt;font-size:10pt}
       .ma-word-header{mso-element:header;text-align:center;font-size:10pt;line-height:1.05}
@@ -3021,6 +3303,29 @@
   }
 
   function bindEvents(container) {
+    updateApartmentBrowser(container);
+    for (const panel of container.querySelectorAll("[data-ma-browser]")) {
+      const input = panel.querySelector("[data-ma-find]");
+      const back = panel.querySelector("[data-ma-back]");
+      const refresh = id => {
+        if (!id && electricityScreen?.detail.get(apartmentId)?.error) electricityScreen.detail.delete(apartmentId);
+        apartmentId=id;
+        updateApartmentBrowser(container);
+        if (id) back.focus();
+      };
+      input.oninput=()=>{apartmentQuery=input.value;refresh("");};
+      input.onkeydown=e=>{
+        if (e.key==="Enter") {
+          e.preventDefault();
+          if (panel.dataset.firstMatch) refresh(panel.dataset.firstMatch);
+        }
+      };
+      back.onclick=()=>{refresh("");input.focus({preventScroll:true});};
+      panel.onkeydown=e=>{if(e.key==="Escape" && apartmentId){e.preventDefault();back.click();}};
+      for (const btn of panel.parentElement.querySelectorAll("[data-ma-apartment]")) {
+        btn.onclick=e=>{e.stopPropagation();refresh(btn.dataset.maApartment);};
+      }
+    }
     refreshElectricity();
     if (!state.loading && !state.historyLoaded && !state.historyLoading && state.meters.length) {
       container.querySelectorAll(".ma-reading-tools, .ma-mobile-savebar").forEach(bar => bar.prepend(historyRetryButton()));
@@ -3043,6 +3348,7 @@
       state.readingDate = value || defaultReadingDate();
       state.electricityInputSelected = state.selectedMeterId === ELECTRICITY_GROUP_ID;
       state.actReadingDate = "";
+      if (electricityScreen && state.electricityInputSelected) return loadData();
       render();
     }));
     container.querySelectorAll("[data-ma-reading-row] input").forEach(input => input.addEventListener("input", inputEvent => {
@@ -3123,6 +3429,25 @@
       render();
     }));
     bindActEvents(container);
+    container.querySelectorAll("[data-ma-load-chart]").forEach(btn=>btn.onclick=async()=>{
+      const screen=electricityScreen;
+      btn.disabled=true;
+      try {
+        const rows=await loadMeterReadingsInBatches(chartMeters().map(m=>m.id));
+        if (screen!==electricityScreen) return;
+        const seen=new Set(state.readings.map(r=>r.id));
+        for (const {meter_reading_values,...reading} of rows) {
+          if (seen.has(reading.id)) continue;
+          state.readings.push(reading);
+          state.values.push(...(meter_reading_values || []));
+        }
+        screen.chartLoaded=true;
+        render();
+      } catch (error) {
+        btn.disabled=false;
+        show("Не вдалося завантажити графік","err",5000);
+      }
+    });
     container.querySelectorAll("[data-ma-chart-meter]").forEach(input => input.addEventListener("change", () => {
       const id = String(input.dataset.maChartMeter || "");
       if (!id) return;
@@ -3164,6 +3489,7 @@
       state.inputDirty = state.inputDrafts.size > 0;
       savedHome = "";
     }
+    if (state.homeCode!==nextHome) apartmentQuery=apartmentId="";
     state.homeCode = nextHome;
     state.actReadingDate = "";
     state.electricityInputSelected = false;
